@@ -29,12 +29,14 @@ of at least 62 seconds and time the owner's words for word-level captions.
    {
      "words": [{"word": "Hand", "startMs": 1200, "endMs": 1550}, ...],
      "wordsPerPage": 4,
-     "highlightColor": "#D9A441"
+     "highlightColor": "<the active playbook's visual_language.color_palette.primary[0]>"
    }
    ```
 
-   `highlightColor` is the active word's color: the playbook's amber
-   (`color_palette.primary[0]`), never the near-black background.
+   `highlightColor` is the active word's color: read it from the playbook
+   chosen in the proposal (`#D9A441`, the amber, for `apothecary-noir`). If
+   that color is too close to the caption background to read, use the
+   playbook's first accent instead, never the background color.
 
    - Split each script line on spaces. Each token is one `word`, exactly as
      typed (keep punctuation attached).

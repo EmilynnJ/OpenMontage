@@ -325,7 +325,10 @@ def create_app(service: Optional[WorkerService] = None, token: Optional[str] = N
             data = json.loads(body)
         except ValueError:
             raise HTTPException(status_code=400, detail="send a JSON object") from None
-        return service.create_project(data)
+        # Decoding and resizing photos is slow, blocking work: keep it off the event loop.
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(service.create_project, data)
 
     @app.get("/projects/{project_id}", dependencies=[Depends(require_token)])
     def status(project_id: str):

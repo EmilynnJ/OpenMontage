@@ -257,7 +257,9 @@ def run_turn(
 
 def _parse_cost(data: dict[str, Any]) -> tuple[float, bool]:
     """The turn's reported cost. Missing means 0; anything else unreadable is invalid."""
-    raw = data.get("total_cost_usd", data.get("cost_usd"))
+    raw = data.get("total_cost_usd")
+    if raw is None:
+        raw = data.get("cost_usd")
     if raw is None:
         return 0.0, True
     if isinstance(raw, bool):

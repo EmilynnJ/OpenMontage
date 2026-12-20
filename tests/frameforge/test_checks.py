@@ -160,3 +160,26 @@ def test_a_render_outside_the_project_or_without_a_passing_review_is_refused(tmp
     _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "revise"}})
     result = check_publish(project, probe_fn=_probe(62.4))
     assert not result.ok and any("final_review" in p for p in result.problems)
+
+
+def test_a_line_typed_twice_must_be_shown_twice(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Buy now\nHand poured in Ohio\nBuy now\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Buy now", "Hand poured in Ohio")}}}})
+    result = check_captions(project)
+    assert not result.ok and "Buy now" in result.problems[0]
+
+
+def test_an_assets_field_that_is_not_a_list_blocks_publish(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    (project / "renders").mkdir()
+    (project / "renders" / "final.mp4").write_bytes(b"0")
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
+    _write_cp(project, "assets", {"asset_manifest": {"assets": {"s01": "video"},
+                                                     "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
+    result = check_publish(project, probe_fn=_probe(62.4))
+    assert not result.ok and "not a list" in result.problems[0]

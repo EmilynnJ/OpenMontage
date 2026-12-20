@@ -60,7 +60,7 @@ from lib.paths import REPO_ROOT
 
 TERMINAL = {
     "finished", "stopped", "gate_violation", "budget_reached", "budget_tampered",
-    "budget_unreadable", "director_budget_reached", "stalled", "failed",
+    "budget_unreadable", "director_budget_reached", "gate_policy_unreadable", "stalled", "failed",
 }
 MAX_IDLE_TURNS = 2
 
@@ -517,7 +517,11 @@ class Runner:
             while True:
                 if self.stop_requested():
                     return self._finish(state, "stopped")
-                violations = self.check_gates(state)
+                try:
+                    violations = self.check_gates(state)
+                except RuntimeError as exc:
+                    # The manifest broke after start: stop, never run with unknown gates.
+                    return self._finish(state, "gate_policy_unreadable", error=redact(str(exc)))
                 if violations:
                     return self._finish(state, "gate_violation", stages=violations)
                 budget = "budget_unreadable" if state.get("cost_unreadable") else self.check_budget(state)

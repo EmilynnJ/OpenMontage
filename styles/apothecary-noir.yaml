@@ -28,7 +28,7 @@ visual_language:
     # primary[0] becomes the caption highlight in the Remotion theme, so it is
     # the candle amber; the near-black field is the background.
     primary: ["#D9A441", "#8C6A3F"]
-    accent: ["#8C6A3F", "#D9A441"]
+    accent: ["#D9A441", "#8C6A3F"]
     background: "#0E0D0C"
     text: "#F3EDE2"
     muted: "#A39B8E"

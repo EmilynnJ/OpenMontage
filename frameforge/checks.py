@@ -167,8 +167,9 @@ def check_captions(project_dir: Path) -> CheckResult:
 
     allowed = set(lines)
     problems = [f"caption line not in on_screen_text.md: {text!r}" for text in shown if text not in allowed]
-    missing = [line for line in lines if line not in shown]
-    problems += [f"typed line never shown as a caption: {line!r}" for line in missing]
+    # Compare by count, so a line typed twice must be shown twice.
+    missing = sorted({line for line in lines if shown.count(line) < lines.count(line)})
+    problems += [f"typed line not shown as often as it was typed: {line!r}" for line in missing]
     extra = sorted({text for text in shown if text in allowed and shown.count(text) > lines.count(text)})
     problems += [f"typed line shown more often than it was typed: {text!r}" for text in extra]
     info = {"caption_lines": shown, "unused_typed_lines": missing}
@@ -207,7 +208,10 @@ def check_publish(project_dir: Path, *, probe_fn=probe) -> CheckResult:
     bad = sorted(str(k) for k, v in match.items() if not (isinstance(v, dict) and v.get("matches_photo") is True))
     if bad:
         problems.append("clips that do not match their photo: " + ", ".join(bad))
-    asset_list = assets.get("assets") if isinstance(assets.get("assets"), list) else []
+    asset_list = assets.get("assets", [])
+    if not isinstance(asset_list, list):
+        problems.append("asset_manifest.assets is not a list")
+        asset_list = []
     clip_ids = sorted(
         str(a["id"]) for a in map(_dict, asset_list) if a.get("type") == "video" and a.get("id")
     )

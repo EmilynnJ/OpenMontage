@@ -319,3 +319,22 @@ def test_two_starts_for_one_project_cannot_both_win(env, inputs, monkeypatch):
         with pytest.raises(RuntimeError, match="already running"):
             r.start(title="x", brief="", product_sheet=inputs["sheet"], on_screen_text=inputs["text"],
                     photos=inputs["photos"], budget_usd=1.0)
+
+
+def test_a_null_total_cost_falls_back_to_cost_usd():
+    from frameforge.director import _parse_cost
+
+    assert _parse_cost({"total_cost_usd": None, "cost_usd": 0.25}) == (0.25, True)
+    assert _parse_cost({}) == (0.0, True)
+
+
+def test_a_manifest_that_breaks_mid_run_stops_it_cleanly(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+
+    def broken(_pipeline):
+        raise RuntimeError("cannot read the gate policy for pipeline 'product-ad': gone")
+
+    monkeypatch.setattr(r, "_gated_stages", broken)
+    state = r.run()
+    assert state["status"] == "gate_policy_unreadable"
+    assert r.load_state()["status"] == "gate_policy_unreadable"

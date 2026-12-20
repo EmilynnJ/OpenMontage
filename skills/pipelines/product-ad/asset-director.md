@@ -27,7 +27,7 @@ payload = {
     "operation": "image_to_video",
     "reference_image_path": "<project>/" + shot["source_photo"],
     "prompt": shot["motion_prompt"],                           # motion only, copied unchanged
-    "duration_seconds": shot["clip_seconds"],
+    "duration": str(shot["clip_seconds"]),                     # video_selector's input is "duration", a string
     "aspect_ratio": "9:16",
     "output_path": "<project>/assets/video/<scene_id>.mp4",
 }
@@ -58,12 +58,16 @@ Every ad needs a music bed (the render check fails without audio).
 
 1. **Music.** Default to `pixabay_music`: search for a track of at least 62 s
    that fits the playbook's mood, download it to `assets/audio/music.mp3`.
-   Use `music_gen` only if the owner approved it in the proposal.
+   The search can fall back to shorter results, so check the file with
+   `ffprobe -show_entries format=duration` and use a different track if it is
+   under 62 s (never loop a short one). Use `music_gen` only if the owner
+   approved it in the proposal.
 2. **Voice.** Only if the script's `metadata.narration_enabled` is `true`:
    make one `tts` track per narration line, spoken exactly as written, into
    `assets/audio/`. If it is `false` or missing, make no voice track.
 3. Register every audio file in `assets[]` like a clip: `id`, `type:
-   "music"` or `"narration"`, `path`, `source_tool`, `provider`,
+   "music"` or `"narration"`, `path`, `source_tool`, `scene_id` (`"global"`
+   for the music bed; the script section id for each voice line), `provider`,
    `duration_seconds`, `cost_usd`, and its licence in `metadata.licenses`
    (`{asset_id: {"source": ..., "license": ..., "url": ...}}`). Reserve and
    reconcile the cost as for clips.
