@@ -369,7 +369,7 @@ def test_a_failed_start_leaves_nothing_behind_and_can_be_retried(env, inputs, mo
     assert not r.project_dir.exists()
     # A photo that cannot be prepared fails after init: the half-made project is removed.
     (inputs["photos"] / "broken.jpg").write_bytes(b"not an image")
-    with pytest.raises(Exception):
+    with pytest.raises(OSError):
         r.start(product_sheet=inputs["sheet"], **kwargs)
     assert not r.project_dir.exists() and not r.load_state()
     (inputs["photos"] / "broken.jpg").unlink()
