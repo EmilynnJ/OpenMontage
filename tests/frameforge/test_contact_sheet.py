@@ -1,0 +1,34 @@
+import json
+
+from PIL import Image
+
+from frameforge.contact_sheet import build_project
+from tests.frameforge.conftest import make_photo, make_video
+
+
+def test_each_clip_is_shown_beside_its_source_photo(tmp_path):
+    project = tmp_path / "p"
+    make_photo(project / "assets/images/product/vial.png", size=(1080, 1920))
+    make_video(project / "assets/video/s01.mp4", 3, audio=False)
+    (project / "checkpoint_scene_plan.json").write_text(json.dumps({"artifacts": {"scene_plan": {
+        "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/vial.png"}]}}}}))
+
+    index = build_project(project)
+
+    assert index["problems"] == []
+    [entry] = index["sheets"]
+    assert entry["layout"] == ["source_photo", "clip_first", "clip_middle", "clip_last"]
+    assert entry["question"] == "Does the product in this clip match its photo?"
+    with Image.open(project / entry["sheet"]) as sheet:
+        assert sheet.height == 640 + 32
+        assert sheet.width > 4 * 300  # four panels side by side
+    assert json.loads((project / "artifacts/asset_review/index.json").read_text())["sheets"][0]["asset_id"] == "s01"
+
+
+def test_a_missing_photo_is_reported_not_skipped_silently(tmp_path):
+    project = tmp_path / "p"
+    make_video(project / "assets/video/s01.mp4", 2, audio=False)
+    (project / "checkpoint_scene_plan.json").write_text(json.dumps({"artifacts": {"scene_plan": {
+        "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/gone.png"}]}}}}))
+    index = build_project(project)
+    assert index["sheets"] == [] and "source photo not found" in index["problems"][0]

@@ -1,0 +1,50 @@
+# Edit Director — Product Ad Pipeline
+
+## When to Use
+
+Fifth stage of `product-ad`. You assemble the approved clips into a timeline
+of at least 62 seconds and time the owner's words for word-level captions.
+
+## Prerequisites
+
+| Layer | Resource | Purpose |
+|-------|----------|---------|
+| Schema | `schemas/artifacts/edit_decisions.schema.json` | Artifact validation |
+| Prior artifacts | `scene_plan`, `asset_manifest` (approved), `script` | Shots, clips, beat timings |
+| Project input | `on_screen_text.md` | Caption words |
+
+## Process
+
+1. `cuts[]`: one per shot, in scene order, trimmed to the scene plan's hold.
+   Keep `render_runtime` and `renderer_family` exactly as locked in the
+   proposal. Transitions: at most three kinds, from the playbook.
+2. Total body duration must be **at least 62.0 seconds**. If clips run short,
+   hold the last frame or slow a clip slightly; do not loop the same clip
+   twice in a row.
+3. Captions: build `metadata.captions` for `CinematicRenderer`:
+
+   ```json
+   {
+     "words": [{"word": "Hand", "startMs": 1200, "endMs": 1550}, ...],
+     "wordsPerPage": 4
+   }
+   ```
+
+   - Split each script line on spaces. Each token is one `word`, exactly as
+     typed (keep punctuation attached).
+   - Spread a line's words across its beat: start at the beat start + 0.2 s,
+     give each word an equal share, and end the last word 0.3 s before the
+     beat ends.
+   - Set `pageBreakAfter: true` on the last word of each line, so one line
+     never shares a caption page with the next.
+   - Record each scene's `caption_safe_zone` in `metadata.caption_zones`; the
+     compose stage checks frames against it so captions never cover a label.
+   - Re-read `on_screen_text.md` and confirm that joining the words of each
+     line with single spaces gives back that line exactly. Record
+     `metadata.captions_verbatim: true` only if every line matches.
+4. Also set top-level `subtitles` with `enabled: true` and
+   `style: "word-by-word"`.
+
+## Checkpoint
+
+Not gated. Write `completed` after review and continue to compose.

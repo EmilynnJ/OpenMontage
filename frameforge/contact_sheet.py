@@ -1,0 +1,174 @@
+"""Clip-beside-photo review sheets for the product-ad asset gate.
+
+For each video asset in the project's assets checkpoint (or, before that is
+written, each ``assets/video/*.mp4`` named after a scene id), this writes
+``artifacts/asset_review/<asset_id>.png``: the source photo on the left, then
+the first, middle and last frame of the clip, all at the same height, with
+nothing drawn on top. ``artifacts/asset_review/index.json`` lists every sheet
+with its clip, photo and hashes so a web app can show them side by side.
+
+Usage::
+
+    python -m frameforge.contact_sheet projects/<project_id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Optional
+
+from PIL import Image
+
+from frameforge.checks import probe
+
+PANEL_HEIGHT = 640
+GAP = 16
+BACKGROUND = (14, 13, 12)
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _shots_by_scene(project_dir: Path) -> dict[str, dict[str, Any]]:
+    scene_plan = _load_json(project_dir / "checkpoint_scene_plan.json").get("artifacts", {}).get("scene_plan", {})
+    shots = (scene_plan.get("metadata") or {}).get("shots") or []
+    return {s["scene_id"]: s for s in shots if isinstance(s, dict) and s.get("scene_id")}
+
+
+def _clips(project_dir: Path) -> list[dict[str, Any]]:
+    """Clips from the assets checkpoint, else from assets/video/<scene_id>.mp4."""
+    manifest = _load_json(project_dir / "checkpoint_assets.json").get("artifacts", {}).get("asset_manifest", {})
+    source_photos = (manifest.get("metadata") or {}).get("source_photos") or {}
+    shots = _shots_by_scene(project_dir)
+    clips = []
+    for asset in manifest.get("assets") or []:
+        if asset.get("type") != "video":
+            continue
+        photo = source_photos.get(asset["id"])
+        if isinstance(photo, dict):
+            photo = photo.get("path") or photo.get("prepared")
+        if not photo and asset.get("scene_id") in shots:
+            photo = shots[asset["scene_id"]].get("source_photo")
+        clips.append({"asset_id": asset["id"], "scene_id": asset.get("scene_id"), "clip": asset["path"], "photo": photo})
+    if clips:
+        return clips
+    for scene_id, shot in sorted(shots.items()):
+        clip = project_dir / "assets" / "video" / f"{scene_id}.mp4"
+        if clip.exists():
+            clips.append({"asset_id": scene_id, "scene_id": scene_id, "clip": str(clip), "photo": shot.get("source_photo")})
+    return clips
+
+
+def _resolve(project_dir: Path, value: str | None) -> Path | None:
+    if not value:
+        return None
+    p = Path(value)
+    if p.is_absolute():
+        return p
+    return project_dir / p if (project_dir / p).exists() else Path.cwd() / p
+
+
+def _extract_frame(clip: Path, seconds: Optional[float], out: Path) -> None:
+    """Save one frame. ``seconds=None`` means the clip's very last frame."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is not installed")
+    if seconds is None:
+        # Seeking to "duration - epsilon" often lands past the last frame;
+        # decode the final second and keep overwriting until the end instead.
+        cmd = [ffmpeg, "-v", "error", "-y", "-sseof", "-1", "-i", str(clip), "-update", "1", str(out)]
+    else:
+        cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{max(seconds, 0):.3f}", "-i", str(clip), "-frames:v", "1", str(out)]
+    subprocess.run(cmd, check=True)
+    if not out.exists():
+        raise RuntimeError(f"could not read a frame from {clip}")
+
+
+def _fit_height(img: Image.Image, height: int) -> Image.Image:
+    scale = height / img.height
+    return img.convert("RGB").resize((max(1, round(img.width * scale)), height), Image.LANCZOS)
+
+
+def build_sheet(photo: Path, clip: Path, out: Path) -> dict[str, Any]:
+    duration = probe(clip)["duration_seconds"]
+    times: list[Optional[float]] = [0.0, duration / 2, None]
+    panels = []
+    with tempfile.TemporaryDirectory() as tmp:
+        with Image.open(photo) as src:
+            panels.append(_fit_height(src, PANEL_HEIGHT))
+        for i, t in enumerate(times):
+            frame = Path(tmp) / f"f{i}.png"
+            _extract_frame(clip, t, frame)
+            with Image.open(frame) as f:
+                panels.append(_fit_height(f, PANEL_HEIGHT))
+    width = sum(p.width for p in panels) + GAP * (len(panels) + 1)
+    sheet = Image.new("RGB", (width, PANEL_HEIGHT + 2 * GAP), BACKGROUND)
+    x = GAP
+    for panel in panels:
+        sheet.paste(panel, (x, GAP))
+        x += panel.width + GAP
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out)
+    return {"frame_times_seconds": [0.0, round(duration / 2, 3), "last"], "clip_duration_seconds": duration}
+
+
+def build_project(project_dir: Path) -> dict[str, Any]:
+    review_dir = project_dir / "artifacts" / "asset_review"
+    entries, problems = [], []
+    for clip in _clips(project_dir):
+        photo = _resolve(project_dir, clip["photo"])
+        clip_path = _resolve(project_dir, clip["clip"])
+        if not photo or not photo.exists():
+            problems.append(f"{clip['asset_id']}: source photo not found ({clip['photo']})")
+            continue
+        if not clip_path or not clip_path.exists():
+            problems.append(f"{clip['asset_id']}: clip not found ({clip['clip']})")
+            continue
+        sheet = review_dir / f"{clip['asset_id']}.png"
+        details = build_sheet(photo, clip_path, sheet)
+        entries.append(
+            {
+                "asset_id": clip["asset_id"],
+                "scene_id": clip["scene_id"],
+                "clip": str(clip_path),
+                "source_photo": str(photo),
+                "sheet": str(sheet.relative_to(project_dir)),
+                "layout": ["source_photo", "clip_first", "clip_middle", "clip_last"],
+                "question": "Does the product in this clip match its photo?",
+                **details,
+            }
+        )
+    index = {"version": "1.0", "sheets": entries, "problems": problems}
+    review_dir.mkdir(parents=True, exist_ok=True)
+    with open(review_dir / "index.json", "w", encoding="utf-8") as f:
+        json.dump(index, f, indent=2)
+    return index
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("project_dir", type=Path)
+    args = parser.parse_args(argv)
+    index = build_project(args.project_dir)
+    for entry in index["sheets"]:
+        print(f"{entry['asset_id']}: {entry['sheet']}")
+    for problem in index["problems"]:
+        print(f"problem: {problem}", file=sys.stderr)
+    if not index["sheets"]:
+        print("error: no clips found to review", file=sys.stderr)
+        return 1
+    return 1 if index["problems"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

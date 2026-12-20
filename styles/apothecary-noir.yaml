@@ -1,0 +1,119 @@
+identity:
+  name: "Apothecary Noir"
+  category: cinematic
+  mood: moody, ritual, intimate, grounded
+  pace: moderate
+  best_for: "Vertical product ads for handmade metaphysical goods shot on real product photos: spell vials, wax-sealed bottles, crystals, herbs"
+
+taste_profile:
+  design_read: "Candlelit apothecary shelf at night: the real product is the hero, everything else is shadow, smoke and warm light."
+  visual_variance: 3
+  motion_intensity: 3
+  information_density: 3
+  palette_discipline: "Near-black field, warm candle amber as the only accent, bone-white captions. The product keeps its own colors; nothing is recolored."
+  layout_variation: "Alternate centered hero product, slight off-center detail crop, and slow reveal from shadow. One product per frame."
+  reference_strategy: "Every shot starts from the owner's own product photo; no generated reference stills of the product."
+  anti_patterns:
+    - "glossy or wet-looking wax"
+    - "rainbow or colored layers inside vials"
+    - "glass beads, glitter or sparkles added to products"
+    - "AI-drawn lettering or labels inside the frame"
+    - "fast whip pans or zooms that blur the product"
+  quality_gates:
+    - "Product in every clip matches its source photo"
+    - "All on-screen words are the owner's, drawn as captions"
+
+visual_language:
+  color_palette:
+    primary: ["#0E0D0C", "#1C1A17"]
+    accent: ["#D9A441", "#8C6A3F"]
+    background: "#0E0D0C"
+    text: "#F3EDE2"
+    muted: "#A39B8E"
+  composition: centered hero product on a dark field, generous headroom kept clear for captions, shallow depth with soft background
+  texture: matte surfaces, low-key candlelight, thin drifting smoke, fine film grain only to unify clips
+
+typography:
+  headings:
+    font: "Cormorant Garamond"
+    weight: 700
+    tracking: "0.02em"
+  body:
+    font: "Inter"
+    weight: 500
+    line_height: 1.35
+  code:
+    font: "JetBrains Mono"
+    weight: 400
+  stat_card:
+    font: "Cormorant Garamond"
+    weight: 700
+    size_multiplier: 2.6
+  scale_system: "perfect_fourth"
+  weight_matrix:
+    title: 700
+    heading: 700
+    body: 500
+    caption: 700
+
+motion:
+  transitions: [dissolve, fade, cut]
+  animation_style: "slow push-ins and gentle drift, soft ease-in-out, no bounce"
+  pacing_rules:
+    min_scene_hold_seconds: 3.5
+    max_scene_hold_seconds: 9
+    text_card_hold_seconds: 2.5
+    stat_card_hold_seconds: 2.5
+    transition_duration_seconds: 0.5
+  entrance: "fade up from shadow"
+  exit: "dissolve into smoke or darkness"
+
+audio:
+  voice_style: "low, warm, unhurried, intimate"
+  music_mood: "dark ambient, soft drone, hand percussion, ritual and calm"
+  music_volume: 0.18
+  sfx_style: "match strike, candle crackle, soft glass clink"
+  ducking_threshold_db: -6
+
+asset_generation:
+  image_prompt_prefix: ""
+  image_negative_prompt: "text, letters, words, watermark, logo, glitter, sparkles"
+  diagram_style: "not used in this style"
+  consistency_anchors:
+    - "Owner's product photo pinned as first frame of every clip"
+    - "Motion prompts name camera and ambience only, never the product"
+    - "Dark field with one warm light source"
+    - "Captions in bone white with amber highlight"
+
+overlays:
+  stat_card:
+    bg: "#1C1A17"
+    border: "#8C6A3F"
+    radius: 4
+    shadow: "0 2px 10px rgba(0,0,0,0.5)"
+  key_term:
+    bg: "#1C1A17"
+    text: "#D9A441"
+    radius: 4
+  code_block:
+    bg: "#0E0D0C"
+    text: "#F3EDE2"
+    highlight: "#D9A441"
+
+quality_rules:
+  - "Minimum contrast ratio 4.5:1 for all text"
+  - "Never recolor, restyle or redraw the product"
+  - "No text generated inside any clip; captions only"
+  - "Captions stay clear of product labels"
+  - "One product per frame unless the shot is a lineup from the owner's photo"
+
+chart_palette:
+  - "#D9A441"
+  - "#8C6A3F"
+  - "#F3EDE2"
+  - "#A39B8E"
+
+color_rules:
+  harmony_type: "analogous"
+  contrast_validation: true
+  colorblind_safe: true

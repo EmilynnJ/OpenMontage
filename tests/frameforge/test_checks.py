@@ -1,0 +1,74 @@
+import json
+from pathlib import Path
+
+from frameforge.checks import check_captions, check_publish, check_render
+from tests.frameforge.conftest import make_video
+
+
+def _probe(duration, w=1080, h=1920, audio=True):
+    return lambda _path: {"duration_seconds": duration, "width": w, "height": h, "has_audio": audio}
+
+
+def test_render_must_be_62_seconds_vertical_with_audio(tmp_path):
+    f = tmp_path / "x.mp4"
+    f.write_bytes(b"0")
+    assert check_render(f, probe_fn=_probe(62.0)).ok
+    assert check_render(f, probe_fn=_probe(61.97)).ok  # ffprobe rounding
+    short = check_render(f, probe_fn=_probe(58.0))
+    assert not short.ok and "too short" in short.problems[0]
+    assert not check_render(f, probe_fn=_probe(62.0, 1920, 1080)).ok
+    assert not check_render(f, probe_fn=_probe(62.0, audio=False)).ok
+    assert not check_render(tmp_path / "missing.mp4", probe_fn=_probe(62.0)).ok
+
+
+def test_real_ffprobe_on_short_and_full_renders(tmp_path):
+    full = make_video(tmp_path / "full.mp4", 62)
+    short = make_video(tmp_path / "short.mp4", 20)
+    assert check_render(full).ok
+    assert not check_render(short).ok
+
+
+def _write_cp(project: Path, stage: str, artifacts: dict) -> None:
+    project.mkdir(parents=True, exist_ok=True)
+    (project / f"checkpoint_{stage}.json").write_text(json.dumps({"stage": stage, "artifacts": artifacts}))
+
+
+def _words(*lines):
+    out = []
+    for line in lines:
+        tokens = line.split(" ")
+        for i, t in enumerate(tokens):
+            out.append({"word": t, "startMs": 0, "endMs": 1, "pageBreakAfter": i == len(tokens) - 1})
+    return out
+
+
+def test_captions_must_be_the_owners_exact_words(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\nSealed with intention\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio", "Sealed with intention")}}}})
+    assert check_captions(project).ok
+
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio", "Sealed with intension")}}}})
+    result = check_captions(project)
+    assert not result.ok and "intension" in result.problems[0]
+
+
+def test_publish_is_blocked_by_short_render_or_mismatched_clip(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    render = project / "renders" / "final.mp4"
+    render.parent.mkdir()
+    render.write_bytes(b"0")
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
+
+    assert check_publish(project, probe_fn=_probe(62.4)).ok
+    short = check_publish(project, probe_fn=_probe(45.0))
+    assert not short.ok and any("too short" in p for p in short.problems)
+
+    _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": False}}}}})
+    bad = check_publish(project, probe_fn=_probe(62.4))
+    assert not bad.ok and any("s01" in p for p in bad.problems)

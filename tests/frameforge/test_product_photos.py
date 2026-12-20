@@ -1,0 +1,34 @@
+import json
+
+from PIL import Image
+
+from frameforge.product_photos import prepare_project
+from tests.frameforge.conftest import make_photo
+
+
+def test_photos_are_fitted_onto_a_clean_vertical_canvas(tmp_path):
+    project = tmp_path / "p1"
+    originals = project / "assets/images/product/originals"
+    make_photo(originals / "Wide Shot.jpg", size=(1600, 900), color=(200, 10, 10))
+    make_photo(originals / "tall.png", size=(300, 900), color=(10, 200, 10))
+
+    manifest = prepare_project(project, background="#000000")
+
+    ids = [p["photo_id"] for p in manifest["photos"]]
+    assert ids == ["tall", "wide-shot"]
+    for photo in manifest["photos"]:
+        with Image.open(project / photo["prepared"]) as img:
+            assert img.size == (1080, 1920)
+            assert img.getpixel((2, 2)) == (0, 0, 0)  # clean background
+            assert img.getpixel((540, 960)) != (0, 0, 0)  # product in the middle
+        assert len(photo["original_sha256"]) == 64
+    saved = json.loads((project / "assets/images/product/photos.json").read_text())
+    assert saved["photos"] == manifest["photos"]
+
+
+def test_small_photos_are_not_blown_up_more_than_twice(tmp_path):
+    project = tmp_path / "p2"
+    make_photo(project / "assets/images/product/originals/tiny.jpg", size=(100, 100))
+    photo = prepare_project(project)["photos"][0]
+    assert photo["scale"] == 2.0
+    assert photo["placed_size"] == [200, 200]

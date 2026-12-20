@@ -1,0 +1,259 @@
+"""Small private HTTP API so the FrameForge web app can drive the runner.
+
+The web app (login, key vault, project screens) calls this worker; the worker
+runs OpenMontage. Every request needs ``Authorization: Bearer <token>`` where
+the token is ``FRAMEFORGE_WORKER_TOKEN`` (at least 32 characters). The token
+and the approval secret never reach the AI director.
+
+Run it with::
+
+    FRAMEFORGE_WORKER_TOKEN=... FRAMEFORGE_APPROVAL_SECRET=... \\
+        uvicorn frameforge.worker_api:app --host 0.0.0.0 --port 8787
+
+Endpoints:
+
+    POST /projects                       create + start a product-ad project
+    GET  /projects/{id}                  status, pending approval, stage list
+    POST /projects/{id}/run              resume a stopped or waiting run
+    POST /projects/{id}/approvals        approve / revise / reject a stage
+    POST /projects/{id}/stop             Stop button
+    GET  /projects/{id}/files/{path}     review sheets and renders only
+    GET  /health
+
+The logic lives in :class:`WorkerService` (plain Python, testable without a
+web server); the FastAPI app is a thin wrapper around it.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hmac
+import os
+import re
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Optional
+
+from frameforge import PIPELINE
+from frameforge.product_photos import PHOTO_EXTENSIONS
+from frameforge.runner import Runner
+
+PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_PHOTO_BYTES = 15 * 1024 * 1024
+MAX_PHOTOS = 20
+SERVABLE_PREFIXES = ("artifacts/asset_review/", "renders/")
+MIN_TOKEN_LENGTH = 32
+
+
+class ServiceError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class WorkerService:
+    def __init__(self, *, state_dir: Optional[Path] = None, projects_dir: Optional[Path] = None, background: bool = True):
+        self.state_dir = state_dir
+        self.projects_dir = projects_dir
+        self.background = background
+        self._threads: dict[str, threading.Thread] = {}
+        self._lock = threading.Lock()
+
+    def _runner(self, project_id: str) -> Runner:
+        if not PROJECT_ID.match(project_id or ""):
+            raise ServiceError(400, "project id must be 1-64 lowercase letters, digits, - or _")
+        return Runner(project_id, state_dir=self.state_dir, projects_dir=self.projects_dir)
+
+    def _existing(self, project_id: str) -> Runner:
+        runner = self._runner(project_id)
+        if not runner.load_state():
+            raise ServiceError(404, "no such project")
+        return runner
+
+    # ---- actions ----
+
+    def create_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        runner = self._runner(str(body.get("project_id", "")))
+        if runner.load_state():
+            raise ServiceError(409, "project already exists")
+        for field in ("title", "product_sheet", "on_screen_text"):
+            if not str(body.get(field, "")).strip():
+                raise ServiceError(400, f"{field} is required")
+        try:
+            budget = float(body.get("budget_usd", 0))
+        except (TypeError, ValueError):
+            raise ServiceError(400, "budget_usd must be a number") from None
+        if not 0 < budget <= 100:
+            raise ServiceError(400, "budget_usd must be above 0 and at most 100")
+        photos = body.get("photos") or []
+        if not photos or len(photos) > MAX_PHOTOS:
+            raise ServiceError(400, f"send between 1 and {MAX_PHOTOS} photos")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            photo_dir = tmp_path / "photos"
+            photo_dir.mkdir()
+            for i, photo in enumerate(photos):
+                name = Path(str(photo.get("name", f"photo-{i}.jpg"))).name
+                if Path(name).suffix.lower() not in PHOTO_EXTENSIONS:
+                    raise ServiceError(400, f"unsupported photo type: {name}")
+                try:
+                    data = base64.b64decode(str(photo.get("base64", "")), validate=True)
+                except (binascii.Error, ValueError):
+                    raise ServiceError(400, f"photo {name} is not valid base64") from None
+                if not data or len(data) > MAX_PHOTO_BYTES:
+                    raise ServiceError(400, f"photo {name} is empty or larger than 15 MB")
+                (photo_dir / name).write_bytes(data)
+            sheet = tmp_path / "product_sheet.md"
+            sheet.write_text(str(body["product_sheet"]), encoding="utf-8")
+            text = tmp_path / "on_screen_text.md"
+            text.write_text(str(body["on_screen_text"]), encoding="utf-8")
+            try:
+                runner.start(
+                    title=str(body["title"]),
+                    brief=str(body.get("brief", "")),
+                    product_sheet=sheet,
+                    on_screen_text=text,
+                    photos=photo_dir,
+                    budget_usd=budget,
+                    pipeline=str(body.get("pipeline") or PIPELINE),
+                    style=body.get("style") or "apothecary-noir",
+                )
+            except (ValueError, RuntimeError) as exc:
+                raise ServiceError(400, str(exc)) from None
+        self.run_project(runner.project_id)
+        return self.get_status(runner.project_id)
+
+    def run_project(self, project_id: str) -> dict[str, Any]:
+        runner = self._existing(project_id)
+        with self._lock:
+            thread = self._threads.get(project_id)
+            if thread and thread.is_alive():
+                return {"started": False, "reason": "already running"}
+
+            def target() -> None:
+                try:
+                    runner.run(wait=False)
+                except RuntimeError as exc:
+                    runner.event("run_error", error=str(exc))
+
+            if not self.background:
+                target()
+                return {"started": True}
+            thread = threading.Thread(target=target, name=f"frameforge-{project_id}", daemon=True)
+            self._threads[project_id] = thread
+            thread.start()
+        return {"started": True}
+
+    def submit_approval(self, project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        runner = self._existing(project_id)
+        stage = str(body.get("stage", ""))
+        decision = str(body.get("decision", ""))
+        state = runner.load_state()
+        from lib.checkpoint import get_pipeline_stages
+
+        if stage not in get_pipeline_stages(state["pipeline"]):
+            raise ServiceError(400, f"unknown stage: {stage}")
+        try:
+            approval = runner.queue.submit(stage, decision, str(body.get("notes", ""))[:4000], str(body.get("by", "owner"))[:80])
+        except ValueError as exc:
+            raise ServiceError(400, str(exc)) from None
+        self.run_project(project_id)
+        return {"approval_id": approval.approval_id, "stage": stage, "decision": decision}
+
+    def stop_project(self, project_id: str) -> dict[str, Any]:
+        self._existing(project_id).request_stop()
+        return {"stop_requested": True}
+
+    def get_status(self, project_id: str) -> dict[str, Any]:
+        status = self._existing(project_id).status()
+        state = dict(status.get("state") or {})
+        state.pop("session_id", None)
+        status["state"] = state
+        status["running"] = bool(self._threads.get(project_id) and self._threads[project_id].is_alive())
+        return status
+
+    def file_path(self, project_id: str, rel: str) -> Path:
+        runner = self._existing(project_id)
+        base = runner.project_dir.resolve()
+        path = (base / rel.lstrip("/")).resolve()
+        if base not in path.parents:
+            raise ServiceError(403, "only review sheets and renders can be downloaded")
+        inside = path.relative_to(base).as_posix()
+        if not inside.startswith(SERVABLE_PREFIXES):
+            raise ServiceError(403, "only review sheets and renders can be downloaded")
+        if not path.is_file():
+            raise ServiceError(404, "file not found")
+        return path
+
+
+def _token() -> str:
+    token = os.environ.get("FRAMEFORGE_WORKER_TOKEN", "")
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"Set FRAMEFORGE_WORKER_TOKEN to a random value of at least {MIN_TOKEN_LENGTH} characters")
+    return token
+
+
+def authorized(header: Optional[str], token: str) -> bool:
+    if not header or not header.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(header[len("Bearer "):].encode(), token.encode())
+
+
+def create_app(service: Optional[WorkerService] = None, token: Optional[str] = None):
+    from fastapi import Depends, FastAPI, Header, HTTPException
+    from fastapi.responses import FileResponse, JSONResponse
+    from starlette.requests import Request
+
+    service = service or WorkerService()
+    token = token or _token()
+    app = FastAPI(title="FrameForge worker", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def require_token(authorization: Optional[str] = Header(default=None)) -> None:
+        if not authorized(authorization, token):
+            raise HTTPException(status_code=401, detail="unauthorized")
+
+    @app.exception_handler(ServiceError)
+    async def _service_error(_request: Request, exc: ServiceError):
+        return JSONResponse(status_code=exc.status, content={"detail": exc.message})
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/projects", dependencies=[Depends(require_token)])
+    async def create(request: Request):
+        return service.create_project(await request.json())
+
+    @app.get("/projects/{project_id}", dependencies=[Depends(require_token)])
+    def status(project_id: str):
+        return service.get_status(project_id)
+
+    @app.post("/projects/{project_id}/run", dependencies=[Depends(require_token)])
+    def run(project_id: str):
+        return service.run_project(project_id)
+
+    @app.post("/projects/{project_id}/approvals", dependencies=[Depends(require_token)])
+    async def approve(project_id: str, request: Request):
+        return service.submit_approval(project_id, await request.json())
+
+    @app.post("/projects/{project_id}/stop", dependencies=[Depends(require_token)])
+    def stop(project_id: str):
+        return service.stop_project(project_id)
+
+    @app.get("/projects/{project_id}/files/{rel:path}", dependencies=[Depends(require_token)])
+    def files(project_id: str, rel: str):
+        return FileResponse(service.file_path(project_id, rel))
+
+    return app
+
+
+def __getattr__(name: str):
+    # ``uvicorn frameforge.worker_api:app`` builds the app on first access, so
+    # importing this module (tests, tools) never needs the token.
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)
