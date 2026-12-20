@@ -166,3 +166,19 @@ def test_a_second_resume_cannot_erase_a_stop_for_the_live_run(env, inputs, monke
         with pytest.raises(RuntimeError, match="already running"):
             Runner("ad-01", state_dir=env["state"], projects_dir=env["projects"]).run()
         assert r.stop_requested()
+
+
+def test_a_failed_stage_goes_back_to_the_owner_instead_of_looping(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    (r.project_dir / "checkpoint_proposal.json").write_text(json.dumps({
+        "stage": "proposal", "status": "failed", "timestamp": "1", "error": "no image-to-video provider"}))
+    state = r.run()
+    assert state["status"] == "failed" and state["detail"]["stage"] == "proposal"
+    assert _calls(r) == []
+
+    r.queue.submit("proposal", "revise", "use the other provider")
+    state = r.run()
+    [call] = _calls(r)
+    assert "failed and the owner asks you to try it again" in call["prompt"]
+    assert "Do not write human_approved=True" in call["prompt"]
+    assert state["status"] == "awaiting_approval" and state["waiting_for"] == "proposal"

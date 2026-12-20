@@ -291,8 +291,15 @@ class Runner:
             f"The next unfinished stage is '{stage}'. Continue until the next approval gate, then end your turn."
         )
 
-    def _approval_prompt(self, state: dict[str, Any], approval) -> str:
-        if approval.decision == "approve":
+    def _approval_prompt(self, state: dict[str, Any], approval, *, after_failure: bool = False) -> str:
+        if after_failure:
+            # Never "mark it completed": a failed stage is redone and must pass its own checks.
+            action = (
+                f"The '{approval.stage}' stage failed and the owner asks you to try it again. Fix the cause "
+                f"using the owner's notes, redo the stage, and write its checkpoint as the pipeline requires "
+                f"('awaiting_human' for a gated stage). Do not write human_approved=True."
+            )
+        elif approval.decision == "approve":
             action = (
                 f"Re-write the '{approval.stage}' checkpoint with status 'completed' and human_approved=True, "
                 f"then continue to the next stage until the next approval gate."
@@ -440,6 +447,18 @@ class Runner:
                     self.save_state(state)
 
                 cp = self._checkpoints().get(stage)
+                if cp and cp.get("status") == "failed" and not first:
+                    # A failed stage (for example the publish block) goes back to the
+                    # owner. Only their revise/approve message starts another turn.
+                    retry = self.queue.take(stage)
+                    if retry is None or retry.decision == "reject":
+                        self._write_pending(stage)
+                        return self._finish(state, "failed", stage=stage, error=redact(str(cp.get("error") or "")))
+                    self.event("approval_used", stage=stage, decision=retry.decision, approval_id=retry.approval_id)
+                    self._clear_pending()
+                    self._director_turn(state, self._approval_prompt(state, retry, after_failure=True), "retry_failed")
+                    idle = 0
+                    continue
                 if first:
                     changed = self._director_turn(state, self._first_prompt(state), "start")
                     first = False

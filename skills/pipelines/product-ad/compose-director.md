@@ -10,9 +10,13 @@ drawn as word-level captions, then verify it.
 Read `edit_decisions.render_runtime` and compare it with
 `proposal_packet.production_plan.render_runtime`. They must match.
 
-- **`render_runtime="remotion"`** — the default for this pipeline. Use
-  `CinematicRenderer`; pass the edit's `metadata.captions` as the `captions`
-  prop so `CaptionOverlay` draws each word on time.
+- **`render_runtime="remotion"`** — the default for this pipeline.
+  `renderer_family` must be `cinematic-trailer`, which `video_compose` routes
+  to `CinematicRenderer`. That composition reads captions from a top-level
+  `captions` prop, so call `video_compose` with a copy of the edit decisions
+  that adds it: `{**edit_decisions, "captions": edit_decisions["metadata"]["captions"]}`.
+  Leave the saved `edit_decisions` artifact unchanged (its schema keeps
+  captions under `metadata`).
 - **`render_runtime="hyperframes"`** — only if the owner chose it at proposal
   and accepted that HyperFrames has no word-level caption burn yet. Captions
   are then drawn as timed HTML text from the same word list. Run

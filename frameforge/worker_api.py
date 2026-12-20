@@ -39,6 +39,11 @@ from typing import Any, Optional
 from PIL import Image, UnidentifiedImageError
 
 from frameforge import PIPELINE
+
+try:  # module scope: FastAPI resolves the string annotations against these globals
+    from starlette.requests import Request
+except ImportError:  # the service layer works without the web stack
+    Request = Any  # type: ignore[misc,assignment]
 from frameforge.product_photos import PHOTO_EXTENSIONS
 from frameforge.runner import Runner
 
@@ -214,7 +219,6 @@ def authorized(header: Optional[str], token: str) -> bool:
 def create_app(service: Optional[WorkerService] = None, token: Optional[str] = None):
     from fastapi import Depends, FastAPI, Header, HTTPException
     from fastapi.responses import FileResponse, JSONResponse
-    from starlette.requests import Request
 
     service = service or WorkerService()
     token = token or _token()

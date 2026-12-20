@@ -72,7 +72,10 @@ and `AGENT_GUIDE.md` → "Present Both Composition Runtimes (HARD RULE)".
   photos and lines.
 - `selected_concept`: your recommendation with one reason.
 - `production_plan`: `pipeline: product-ad`, `playbook`, `stages`,
-  `renderer_family: product-reveal`, `render_runtime` (after approval),
+  `renderer_family: cinematic-trailer` (the family that `video_compose`
+  routes to `CinematicRenderer`, the composition that draws word-level
+  captions; `product-reveal` routes to `Explainer` and must not be used here),
+  `render_runtime` (after approval),
   `delivery_promise` with `motion_required: true`.
 - `cost_estimate`: one line item per clip (provider × seconds), plus music and
   voice if used; `budget_cap_usd` from the run's configured cap;

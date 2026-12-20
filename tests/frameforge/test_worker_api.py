@@ -83,3 +83,9 @@ def test_an_unreadable_photo_is_refused_before_the_project_exists(service, env):
     with pytest.raises(ServiceError, match="not a readable image"):
         service.create_project(_body(photos=[{"name": "vial.jpg", "base64": bad}]))
     assert not (env["projects"] / "ad-web").exists()
+
+
+def test_request_is_importable_at_module_scope_for_fastapi():
+    import frameforge.worker_api as api
+
+    assert "Request" in vars(api)

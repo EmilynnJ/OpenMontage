@@ -88,11 +88,14 @@ def prepare_project(project_dir: Path, *, background: str = DEFAULT_BACKGROUND) 
         raise FileNotFoundError(f"No photos found in {originals}")
 
     photos = []
-    seen: dict[str, int] = {}
+    used: set[str] = set()
     for src in sources:
         base = _photo_id(src)
-        seen[base] = seen.get(base, 0) + 1
-        photo_id = base if seen[base] == 1 else f"{base}-{seen[base]}"
+        photo_id, n = base, 1
+        while photo_id in used:  # e.g. a.jpg, a.png and a-2.jpg never share an id
+            n += 1
+            photo_id = f"{base}-{n}"
+        used.add(photo_id)
         dst = product_dir / f"{photo_id}.png"
         placement = prepare_photo(src, dst, background=background)
         photos.append(

@@ -32,3 +32,14 @@ def test_small_photos_are_not_blown_up_more_than_twice(tmp_path):
     photo = prepare_project(project)["photos"][0]
     assert photo["scale"] == 2.0
     assert photo["placed_size"] == [200, 200]
+
+
+def test_photo_ids_never_collide(tmp_path):
+    project = tmp_path / "p3"
+    originals = project / "assets/images/product/originals"
+    for name in ["a-2.jpg", "a.jpg", "a.png"]:
+        make_photo(originals / name)
+    photos = prepare_project(project)["photos"]
+    ids = [p["photo_id"] for p in photos]
+    assert len(set(ids)) == 3
+    assert len({p["prepared"] for p in photos}) == 3
