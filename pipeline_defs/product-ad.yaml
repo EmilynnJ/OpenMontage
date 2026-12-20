@@ -1,0 +1,238 @@
+name: product-ad
+version: "1.0"
+description: >
+  Photo-locked vertical product ad for TikTok. Every shot starts from one of the
+  owner's real product photos, padded onto a clean 1080x1920 canvas and pinned
+  as the first (and, where the provider supports it, last) frame, so the video
+  model only invents motion and never redraws the product. All on-screen words
+  are typed by the owner and drawn at composition time as word-level captions,
+  never generated inside a video clip. Target: 62 seconds, 9:16, TikTok profile.
+  Publishing is blocked if the finished render is shorter than 62 seconds.
+  Derived from the cinematic pipeline (FrameForge Studio, Phase 2).
+category: custom
+stability: beta
+default_checkpoint_policy: guided
+
+reference_input:
+  supported: true
+  analysis_depth: standard
+  analysis_tools:
+    - video_analyzer
+    - transcript_fetcher
+    - video_downloader
+    - scene_detect
+    - frame_sampler
+
+orchestration:
+  mode: executive-producer
+  skill: pipelines/product-ad/executive-producer
+  budget_default_usd: 2.00
+  max_revisions_per_stage: 3
+  max_send_backs: 3
+  max_wall_time_minutes: 45
+
+extensions:
+  custom_scripts: true
+  custom_playbooks: true
+  custom_skills: true
+  custom_tools: false
+
+required_skills:
+  - pipelines/product-ad/executive-producer
+  - pipelines/product-ad/proposal-director
+  - pipelines/product-ad/script-director
+  - pipelines/product-ad/scene-director
+  - pipelines/product-ad/asset-director
+  - pipelines/product-ad/edit-director
+  - pipelines/product-ad/compose-director
+  - pipelines/product-ad/publish-director
+  - meta/reviewer
+  - meta/checkpoint-protocol
+  - meta/animation-runtime-selector
+
+compatible_playbooks:
+  recommended:
+    - apothecary-noir
+  also_works:
+    - premium-minimalist
+  custom_allowed: true
+
+stages:
+  - name: proposal
+    skill: pipelines/product-ad/proposal-director
+    optional_artifacts_in:
+      - source_media_review
+      - video_analysis_brief
+    produces:
+      - proposal_packet
+      - decision_log
+    tools_available:
+      - video_selector
+      - video_compose
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - The project's product_sheet.md was read and its facts are quoted in the proposal
+      - Every planned shot names a real product photo from assets/images/product/
+      - On-screen text comes only from the owner's on_screen_text.md, word for word
+      - Target length is 62 seconds, 9:16 vertical, tiktok media profile
+      - render_runtime selection presented both runtimes, is logged, and locks remotion (word-level captions)
+      - Cost estimate has a per-clip breakdown and fits the budget cap
+    success_criteria:
+      - Schema-valid proposal_packet artifact
+      - decision_log contains a render_runtime_selection decision
+      - proposal_packet.metadata.product_sheet_read is true
+      - proposal_packet.metadata.target_duration_seconds is 62
+
+  - name: script
+    skill: pipelines/product-ad/script-director
+    required_artifacts_in:
+      - proposal_packet
+    produces:
+      - script
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Every on-screen line matches on_screen_text.md exactly, including spelling and punctuation
+      - No line was invented, reworded or auto-corrected
+      - Beat timings add up to 62 seconds
+    success_criteria:
+      - Schema-valid script artifact
+      - script.metadata.on_screen_text_verbatim is true
+
+  - name: scene_plan
+    skill: pipelines/product-ad/scene-director
+    required_artifacts_in:
+      - script
+    optional_artifacts_in:
+      - proposal_packet
+    produces:
+      - scene_plan
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Every scene has exactly one source_photo from assets/images/product/ in scene_plan.metadata.shots
+      - Every motion prompt describes camera or ambient motion only, never the product's looks
+      - No prompt mentions wax color, gloss, layers, beads or bottle contents
+      - Scene holds sum to 62 seconds
+    success_criteria:
+      - Schema-valid scene_plan artifact
+      - scene_plan.metadata.shots has one entry per scene with source_photo and motion_prompt
+
+  - name: assets
+    skill: pipelines/product-ad/asset-director
+    required_artifacts_in:
+      - scene_plan
+    optional_artifacts_in:
+      - script
+      - proposal_packet
+    produces:
+      - asset_manifest
+    required_tools:
+      - video_selector
+    optional_tools:
+      - image_selector
+      - pixabay_music
+      - freesound_music
+      - music_gen
+      - tts_selector
+      - frame_sampler
+    tools_available:
+      - video_selector
+      - image_selector
+      - pixabay_music
+      - freesound_music
+      - music_gen
+      - tts_selector
+      - frame_sampler
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Product matches the photo in every clip (wax, contents, bottle shape and label unchanged)
+      - Each clip is shown beside its source photo on the review contact sheet
+      - Every clip was made image-to-video from its prepared 1080x1920 photo
+      - No clip contains generated text or lettering
+    success_criteria:
+      - Schema-valid asset_manifest artifact
+      - Product matches the photo for every clip, confirmed by the owner on the contact sheet
+      - artifacts/asset_review/index.json exists and lists every clip with its source photo
+      - All referenced asset files exist on disk
+
+  - name: edit
+    skill: pipelines/product-ad/edit-director
+    required_artifacts_in:
+      - scene_plan
+      - asset_manifest
+    optional_artifacts_in:
+      - script
+    produces:
+      - edit_decisions
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Timeline is at least 62 seconds
+      - Caption words come from on_screen_text.md exactly and are timed word by word
+      - render_runtime matches proposal_packet
+    success_criteria:
+      - Schema-valid edit_decisions artifact
+      - edit_decisions total duration is at least 62 seconds
+
+  - name: compose
+    skill: pipelines/product-ad/compose-director
+    required_artifacts_in:
+      - edit_decisions
+      - asset_manifest
+    optional_artifacts_in:
+      - scene_plan
+      - proposal_packet
+    produces:
+      - render_report
+      - final_review
+    required_tools:
+      - video_compose
+      - audio_mixer
+    optional_tools:
+      - video_trimmer
+      - color_grade
+      - audio_enhance
+    tools_available:
+      - video_compose
+      - audio_mixer
+      - video_trimmer
+      - color_grade
+      - audio_enhance
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Output is 1080x1920 and at least 62 seconds
+      - Word-level captions render the owner's exact words and stay readable over the product
+      - "render_runtime in edit_decisions matches proposal_packet — silent swap is a CRITICAL governance violation"
+      - Captions never cover the product label
+    success_criteria:
+      - Schema-valid render_report artifact
+      - Output file exists and passes ffprobe validation
+      - python -m frameforge.checks render passes on the output file
+
+  - name: publish
+    skill: pipelines/product-ad/publish-director
+    required_artifacts_in:
+      - render_report
+      - final_review
+    optional_artifacts_in:
+      - proposal_packet
+      - script
+    produces:
+      - publish_log
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Publish is blocked when the render is shorter than 62 seconds
+      - Export targets the tiktok media profile
+      - Caption and post text are the owner's words
+    success_criteria:
+      - Schema-valid publish_log artifact
+      - python -m frameforge.checks publish passes before publish_log is written
