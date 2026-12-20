@@ -40,7 +40,7 @@ one prepared product photo and one motion-only prompt.
      "pin_last_frame": true,
      "motion_prompt": "slow push-in, thin smoke drifting left to right, warm candle flicker in background",
      "clip_seconds": 6,
-     "caption_safe_zone": "top"
+     "caption_safe_zone": "bottom"
    }
    ```
 
@@ -56,9 +56,12 @@ one prepared product photo and one motion-only prompt.
      prompt word appears there, remove it.
 4. `caption_safe_zone` says where captions can sit without covering the
    product label (`top`, `bottom` or `center`). Look at the photo to decide.
-   Captions render in the bottom band, so prefer photos and camera moves that
-   keep the label out of the bottom quarter, and mark any scene where they
-   cannot.
+   Captions render in the bottom band and a caption page stays on screen
+   until the next one starts, so it can sit over any scene, not only the one
+   its words are timed to. Every scene therefore needs `"bottom"`: choose a
+   photo and a camera move that keep the label out of the bottom quarter for
+   the whole shot. If no photo can do that, list the scene in
+   `metadata.questions_for_owner` and ask at this gate.
 5. Use every photo at least once if there is time, and do not repeat the same
    photo in two adjacent shots.
 

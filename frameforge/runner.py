@@ -197,6 +197,33 @@ class Runner:
         self, *, title, brief, product_sheet, on_screen_text, photos, budget_usd, pipeline, style,
         director_budget_usd, init_project,
     ) -> dict[str, Any]:
+        # Check the inputs before anything is written, so a typo never leaves a
+        # half-made project that neither start nor resume can use.
+        product_sheet, on_screen_text, photos = Path(product_sheet), Path(on_screen_text), Path(photos)
+        for label, path in (("product sheet", product_sheet), ("on-screen text", on_screen_text)):
+            if not path.is_file():
+                raise FileNotFoundError(f"{label} not found: {path}")
+        if not photos.is_dir() or not any(
+            p.is_file() and p.suffix.lower() in PHOTO_EXTENSIONS for p in photos.iterdir()
+        ):
+            raise FileNotFoundError(f"no product photos found in {photos}")
+        try:
+            return self._initialize(
+                title=title, brief=brief, product_sheet=product_sheet, on_screen_text=on_screen_text,
+                photos=photos, budget_usd=budget_usd, pipeline=pipeline, style=style,
+                director_budget_usd=director_budget_usd, init_project=init_project,
+            )
+        except BaseException:
+            # Anything that fails before the state is saved (an unreadable photo,
+            # a full disk) is rolled back, so the owner can fix it and start again.
+            if not self.state_path.exists():
+                shutil.rmtree(self.project_dir, ignore_errors=True)
+            raise
+
+    def _initialize(
+        self, *, title, brief, product_sheet, on_screen_text, photos, budget_usd, pipeline, style,
+        director_budget_usd, init_project,
+    ) -> dict[str, Any]:
         init_project(
             self.project_id, title=title, pipeline_type=pipeline,
             pipeline_dir=self.projects_dir, style_playbook=style,
@@ -601,7 +628,8 @@ class Runner:
     def status(self) -> dict[str, Any]:
         state = self.load_state()
         pending = None
-        if (self.root / "pending.json").exists():
+        # Open directly: the runner may remove the snapshot between a check and the open.
+        with contextlib.suppress(FileNotFoundError):
             with open(self.root / "pending.json", encoding="utf-8") as f:
                 pending = json.load(f)
         spent = None

@@ -358,3 +358,35 @@ def test_a_turn_killed_at_its_deadline_is_never_ok_even_if_it_exits_cleanly(monk
     monkeypatch.setenv("FRAMEFORGE_DIRECTOR_CMD", shlex.join([sys.executable, str(script)]))
     result = director.run_turn("hi", system_prompt="", session_id=None, cwd=tmp_path, timeout_seconds=1)
     assert result.timed_out and not result.ok
+
+
+def test_a_failed_start_leaves_nothing_behind_and_can_be_retried(env, inputs, monkeypatch):
+    monkeypatch.setenv("FAKE_PROJECT_DIR", str(env["projects"] / "ad-retry"))
+    r = Runner("ad-retry", state_dir=env["state"], projects_dir=env["projects"])
+    kwargs = dict(title="t", brief="b", on_screen_text=inputs["text"], photos=inputs["photos"], budget_usd=2.0)
+    with pytest.raises(FileNotFoundError):
+        r.start(product_sheet=inputs["sheet"].with_name("missing.md"), **kwargs)
+    assert not r.project_dir.exists()
+    # A photo that cannot be prepared fails after init: the half-made project is removed.
+    (inputs["photos"] / "broken.jpg").write_bytes(b"not an image")
+    with pytest.raises(Exception):
+        r.start(product_sheet=inputs["sheet"], **kwargs)
+    assert not r.project_dir.exists() and not r.load_state()
+    (inputs["photos"] / "broken.jpg").unlink()
+    assert r.start(product_sheet=inputs["sheet"], **kwargs)["status"] == "ready"
+
+
+def test_status_survives_the_pending_snapshot_vanishing(env, inputs, monkeypatch):
+    import builtins
+
+    r = _start(env, inputs, monkeypatch, project_id="ad-race")
+    (r.root / "pending.json").write_text("{}")
+    real_open = builtins.open
+
+    def vanishing_open(path, *a, **k):
+        if str(path).endswith("pending.json"):
+            raise FileNotFoundError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", vanishing_open)
+    assert r.status()["pending"] is None
