@@ -15,6 +15,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
@@ -87,6 +88,13 @@ def _resolve(project_dir: Path, value: Any) -> Path | None:
     return resolved if base in resolved.parents else None
 
 
+def _remove_stale(path: Path) -> None:
+    """Drop last run's sheet. Only a file or link is removed; nothing here may stop the run."""
+    if path.is_symlink() or path.is_file():
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -150,7 +158,7 @@ def build_project(project_dir: Path) -> dict[str, Any]:
             continue
         photo = _resolve(project_dir, clip["photo"])
         clip_path = _resolve(project_dir, clip["clip"])
-        (review_dir / f"{asset_id}.png").unlink(missing_ok=True)  # a skipped clip keeps no old sheet
+        _remove_stale(review_dir / f"{asset_id}.png")  # a skipped clip keeps no old sheet
         if not photo or not photo.exists():
             problems.append(f"{asset_id}: source photo not found in the project ({clip['photo']})")
             continue
@@ -163,7 +171,7 @@ def build_project(project_dir: Path) -> dict[str, Any]:
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
             # One broken clip must not stop the review of the others.
             problems.append(f"{asset_id}: could not build the sheet ({exc})")
-            sheet.unlink(missing_ok=True)  # never serve last run's sheet for this clip
+            _remove_stale(sheet)  # never serve last run's sheet for this clip
             continue
         base = project_dir.resolve()
         entries.append(

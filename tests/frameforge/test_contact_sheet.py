@@ -79,3 +79,13 @@ def test_clips_found_by_scene_id_work_from_a_relative_project_path(tmp_path, mon
         "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/vial.png"}]}}}}))
     index = build_project(Path("projects/ad"))
     assert index["problems"] == [] and index["sheets"][0]["clip"] == "assets/video/s01.mp4"
+
+
+def test_a_folder_where_an_old_sheet_was_does_not_stop_the_review(tmp_path):
+    project = tmp_path / "p"
+    make_video(project / "assets/video/s01.mp4", 2, audio=False)
+    (project / "artifacts/asset_review/s01.png").mkdir(parents=True)
+    (project / "checkpoint_scene_plan.json").write_text(json.dumps({"artifacts": {"scene_plan": {
+        "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/gone.png"}]}}}}))
+    index = build_project(project)
+    assert index["sheets"] == [] and "source photo not found" in index["problems"][0]

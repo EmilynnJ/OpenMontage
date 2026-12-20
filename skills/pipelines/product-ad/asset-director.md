@@ -31,13 +31,14 @@ owner never approved.
 payload = {
     "operation": "image_to_video",
     "preferred_tool": approved_tool,                           # exact tool from provider_selection; never falls back
-    "model": approved_model,                                   # omit only if the approved tool has a single model
     "reference_image_path": "<project>/" + shot["source_photo"],
     "prompt": shot["motion_prompt"],                           # motion only, copied unchanged
     "duration": str(shot["clip_seconds"]),                     # video_selector's input is "duration", a string
     "aspect_ratio": "9:16",
     "output_path": "<project>/assets/video/<scene_id>.mp4",
 }
+if approved_model:                                             # only when provider_selection names a model
+    payload["model"] = approved_model
 # Pin the last frame only when the shot asks for it AND the provider chosen in
 # the proposal lists last-frame support (production_plan.provider_rankings /
 # video_selector's capability info). Never send it to a provider that lacks it.
