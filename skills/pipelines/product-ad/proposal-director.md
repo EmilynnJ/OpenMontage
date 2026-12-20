@@ -38,6 +38,9 @@ Query `video_selector` for providers that support `image_to_video`. Prefer
 ones that accept a last frame (`last_image_path`), because pinning first and
 last frame keeps the product from drifting. Record the ranking in
 `production_plan.provider_rankings` and a `provider_selection` decision.
+The decision names the exact tool (`video_selector`'s tool name) and, when the
+provider has more than one, the exact model id, so the asset stage can pin
+them. Show both to the owner at the gate.
 If no image-to-video provider is available, say so plainly in the proposal;
 do not plan text-to-video product shots as a substitute.
 

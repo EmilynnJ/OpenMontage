@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from PIL import Image
 
@@ -66,3 +67,15 @@ def test_a_clip_that_fails_this_time_keeps_no_old_sheet(tmp_path):
         "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/gone.png"}]}}}}))
     index = build_project(project)
     assert index["sheets"] == [] and not stale.exists()
+
+
+def test_clips_found_by_scene_id_work_from_a_relative_project_path(tmp_path, monkeypatch):
+    # The documented CLI passes projects/<id>, a relative path, before any assets checkpoint exists.
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "projects" / "ad"
+    make_photo(project / "assets/images/product/vial.png", size=(1080, 1920))
+    make_video(project / "assets/video/s01.mp4", 2, audio=False)
+    (project / "checkpoint_scene_plan.json").write_text(json.dumps({"artifacts": {"scene_plan": {
+        "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/vial.png"}]}}}}))
+    index = build_project(Path("projects/ad"))
+    assert index["problems"] == [] and index["sheets"][0]["clip"] == "assets/video/s01.mp4"

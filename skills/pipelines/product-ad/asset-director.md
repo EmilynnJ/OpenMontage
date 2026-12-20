@@ -22,9 +22,16 @@ it), and build the side-by-side review sheet the owner approves.
 
 For each entry in `scene_plan.metadata.shots`:
 
+Use only the tool and model the owner approved in the proposal's
+`provider_selection` decision. `video_selector` otherwise picks its own
+highest-scoring provider on every call, which could spend money somewhere the
+owner never approved.
+
 ```python
 payload = {
     "operation": "image_to_video",
+    "preferred_tool": approved_tool,                           # exact tool from provider_selection; never falls back
+    "model": approved_model,                                   # omit only if the approved tool has a single model
     "reference_image_path": "<project>/" + shot["source_photo"],
     "prompt": shot["motion_prompt"],                           # motion only, copied unchanged
     "duration": str(shot["clip_seconds"]),                     # video_selector's input is "duration", a string
@@ -41,6 +48,9 @@ video_selector.execute(payload)
 
 - Copy `motion_prompt` exactly. Do not append product words, style words or
   a negative prompt that names product features.
+- If the approved tool or model is unavailable, stop: record it in
+  `metadata.failed_shots` and ask the owner at the gate. Do not let the
+  selector choose another provider.
 - Never fall back to `text_to_video`. If image-to-video fails for a shot,
   record it in `metadata.failed_shots` and tell the owner at the gate.
 - Reserve cost before each call and reconcile after. Stop at the cap.

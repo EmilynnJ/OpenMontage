@@ -70,7 +70,10 @@ def _clips(project_dir: Path) -> list[dict[str, Any]]:
     for scene_id, shot in sorted(shots.items()):
         clip = project_dir / "assets" / "video" / f"{scene_id}.mp4"
         if clip.exists():
-            clips.append({"asset_id": scene_id, "scene_id": scene_id, "clip": str(clip), "photo": shot.get("source_photo")})
+            # Store it relative to the project, like manifest paths, so _resolve
+            # never prefixes the project folder a second time.
+            clips.append({"asset_id": scene_id, "scene_id": scene_id,
+                          "clip": f"assets/video/{scene_id}.mp4", "photo": shot.get("source_photo")})
     return clips
 
 
