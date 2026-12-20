@@ -338,3 +338,23 @@ def test_a_manifest_that_breaks_mid_run_stops_it_cleanly(env, inputs, monkeypatc
     state = r.run()
     assert state["status"] == "gate_policy_unreadable"
     assert r.load_state()["status"] == "gate_policy_unreadable"
+
+
+def test_a_turn_killed_at_its_deadline_is_never_ok_even_if_it_exits_cleanly(monkeypatch, tmp_path):
+    import shlex
+    import sys
+
+    from frameforge import director
+
+    script = tmp_path / "polite.py"
+    script.write_text(
+        "import json, signal, sys, time\n"
+        "def bye(*_):\n"
+        "    print(json.dumps({'session_id': 'abc', 'result': 'done', 'total_cost_usd': 0}))\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, bye)\n"
+        "time.sleep(30)\n"
+    )
+    monkeypatch.setenv("FRAMEFORGE_DIRECTOR_CMD", shlex.join([sys.executable, str(script)]))
+    result = director.run_turn("hi", system_prompt="", session_id=None, cwd=tmp_path, timeout_seconds=1)
+    assert result.timed_out and not result.ok

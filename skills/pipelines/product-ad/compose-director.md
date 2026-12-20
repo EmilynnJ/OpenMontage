@@ -62,7 +62,9 @@ Pass `proposal_packet` to `video_compose.execute()` so its
    and not covering the label. Record `frames_sampled` (4 or more) in
    `final_review`.
 6. Write `render_report` (output path, duration, resolution, the check result
-   in `metadata.frameforge_check`) and `final_review`.
+   in `metadata.frameforge_check`) and `final_review`. Set
+   `final_review.output_path` to the same path as `render_report.outputs[0].path`;
+   the publish check refuses a review of any other file.
 
 ## Checkpoint
 

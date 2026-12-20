@@ -42,7 +42,7 @@ def write(stage, status, approved=False, artifacts=None):
     if stage == "compose" and os.environ.get("FAKE_RENDER"):
         data["artifacts"] = {"render_report": {"version": "1.0", "outputs": [
             {"path": os.environ["FAKE_RENDER"], "format": "mp4", "resolution": "1080x1920", "duration_seconds": 62}]},
-            "final_review": {"version": "1.0", "status": "pass"}}
+            "final_review": {"version": "1.0", "status": "pass", "output_path": os.environ["FAKE_RENDER"]}}
     (project / f"checkpoint_{stage}.json").write_text(json.dumps(data))
 
 

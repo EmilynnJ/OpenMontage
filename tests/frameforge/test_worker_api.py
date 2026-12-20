@@ -124,3 +124,12 @@ def test_a_short_token_is_refused_even_when_passed_in(service):
 
     with pytest.raises(RuntimeError, match="at least"):
         create_app(service, "short")
+
+
+def test_a_photo_with_too_many_pixels_is_refused_before_decoding(service, env, monkeypatch):
+    import frameforge.worker_api as worker_api
+
+    monkeypatch.setattr(worker_api, "MAX_PHOTO_PIXELS", 1000)
+    with pytest.raises(ServiceError, match="pixels"):
+        service.create_project(_body())
+    assert not (env["projects"] / "ad-web").exists()

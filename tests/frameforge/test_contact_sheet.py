@@ -54,3 +54,15 @@ def test_an_asset_id_that_is_a_path_is_refused(tmp_path):
     index = build_project(project)
     assert index["sheets"] == [] and "invalid asset id" in index["problems"][0]
     assert not (project / "product_sheet.png").exists()
+
+
+def test_a_clip_that_fails_this_time_keeps_no_old_sheet(tmp_path):
+    project = tmp_path / "p"
+    make_video(project / "assets/video/s01.mp4", 2, audio=False)
+    stale = project / "artifacts/asset_review/s01.png"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"last run's sheet")
+    (project / "checkpoint_scene_plan.json").write_text(json.dumps({"artifacts": {"scene_plan": {
+        "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/gone.png"}]}}}}))
+    index = build_project(project)
+    assert index["sheets"] == [] and not stale.exists()

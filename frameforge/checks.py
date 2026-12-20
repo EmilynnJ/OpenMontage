@@ -200,6 +200,14 @@ def check_publish(project_dir: Path, *, probe_fn=probe) -> CheckResult:
     final_review = _dict(_read_checkpoint_artifacts(project_dir, "compose").get("final_review"))
     if final_review.get("status") != "pass":
         problems.append(f"final_review status is {final_review.get('status')!r}, needs 'pass'")
+    reviewed = final_review.get("output_path")
+    reviewed_path = None
+    if isinstance(reviewed, str) and reviewed:
+        raw_reviewed = Path(reviewed)
+        reviewed_path = (raw_reviewed if raw_reviewed.is_absolute() else base / raw_reviewed).resolve()
+    if reviewed_path != render_path:
+        # A passing review of some other file says nothing about this render.
+        problems.append(f"final_review.output_path {reviewed!r} is not the render {first['path']!r}")
 
     match = _dict(_dict(assets.get("metadata")).get("product_match"))
     if not match:

@@ -147,6 +147,7 @@ def build_project(project_dir: Path) -> dict[str, Any]:
             continue
         photo = _resolve(project_dir, clip["photo"])
         clip_path = _resolve(project_dir, clip["clip"])
+        (review_dir / f"{asset_id}.png").unlink(missing_ok=True)  # a skipped clip keeps no old sheet
         if not photo or not photo.exists():
             problems.append(f"{asset_id}: source photo not found in the project ({clip['photo']})")
             continue
@@ -159,6 +160,7 @@ def build_project(project_dir: Path) -> dict[str, Any]:
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
             # One broken clip must not stop the review of the others.
             problems.append(f"{asset_id}: could not build the sheet ({exc})")
+            sheet.unlink(missing_ok=True)  # never serve last run's sheet for this clip
             continue
         base = project_dir.resolve()
         entries.append(

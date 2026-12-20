@@ -65,7 +65,7 @@ def test_publish_is_blocked_by_short_render_or_mismatched_clip(tmp_path):
     render = project / "renders" / "final.mp4"
     render.parent.mkdir()
     render.write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass", "output_path": "renders/final.mp4"}})
     _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
 
     assert check_publish(project, probe_fn=_probe(62.4)).ok
@@ -93,7 +93,7 @@ def test_a_clip_with_no_verdict_blocks_publish(tmp_path):
     _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
     (project / "renders").mkdir()
     (project / "renders" / "final.mp4").write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass", "output_path": "renders/final.mp4"}})
     _write_cp(project, "assets", {"asset_manifest": {
         "assets": [{"id": "s01", "type": "video"}, {"id": "s02", "type": "video"}, {"id": "m1", "type": "music"}],
         "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
@@ -108,7 +108,7 @@ def test_only_a_real_true_verdict_counts_and_broken_checkpoints_fail_closed(tmp_
     _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
     (project / "renders").mkdir()
     (project / "renders" / "final.mp4").write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass", "output_path": "renders/final.mp4"}})
     for verdict in ("false", "true", 1, None):
         _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": verdict}}}}})
         assert not check_publish(project, probe_fn=_probe(62.4)).ok, verdict
@@ -152,7 +152,7 @@ def test_a_render_outside_the_project_or_without_a_passing_review_is_refused(tmp
     elsewhere = tmp_path / "other.mp4"
     elsewhere.write_bytes(b"0")
     for path in ("../other.mp4", str(elsewhere)):
-        _write_cp(project, "compose", {"render_report": {"outputs": [{"path": path}]}, "final_review": {"status": "pass"}})
+        _write_cp(project, "compose", {"render_report": {"outputs": [{"path": path}]}, "final_review": {"status": "pass", "output_path": path}})
         result = check_publish(project, probe_fn=_probe(62.4))
         assert not result.ok and "outside the project" in result.problems[0]
     (project / "renders").mkdir()
@@ -178,8 +178,26 @@ def test_an_assets_field_that_is_not_a_list_blocks_publish(tmp_path):
     _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
     (project / "renders").mkdir()
     (project / "renders" / "final.mp4").write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass", "output_path": "renders/final.mp4"}})
     _write_cp(project, "assets", {"asset_manifest": {"assets": {"s01": "video"},
                                                      "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
     result = check_publish(project, probe_fn=_probe(62.4))
     assert not result.ok and "not a list" in result.problems[0]
+
+
+def test_a_passing_review_of_another_file_does_not_unlock_publish(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
+    (project / "renders").mkdir()
+    (project / "renders" / "final.mp4").write_bytes(b"0")
+    for reviewed in (None, "renders/draft.mp4"):
+        review = {"status": "pass"} if reviewed is None else {"status": "pass", "output_path": reviewed}
+        _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": review})
+        result = check_publish(project, probe_fn=_probe(62.4))
+        assert not result.ok and any("output_path" in p for p in result.problems)
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]},
+                                   "final_review": {"status": "pass", "output_path": "./renders/final.mp4"}})
+    assert check_publish(project, probe_fn=_probe(62.4)).ok

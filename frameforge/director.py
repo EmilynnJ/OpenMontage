@@ -242,7 +242,7 @@ def run_turn(
     if not (isinstance(sid, str) and SESSION_ID.match(sid) and redact(sid, secrets) == sid):
         sid = None
     return TurnResult(
-        ok=proc.returncode == 0 and not data.get("is_error") and not stopped and cost_valid,
+        ok=proc.returncode == 0 and not data.get("is_error") and not stopped and not timed_out and cost_valid,
         session_id=sid or session_id,
         result_text=result_text,
         cost_usd=cost,

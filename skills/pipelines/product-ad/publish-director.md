@@ -16,8 +16,9 @@ final approval. You do not post anything to TikTok yourself.
 ## Process
 
 1. **Self-review first.** Read the compose stage's `final_review`. If it is
-   missing, or its `status` is not `"pass"`, do not package: write the stage
-   `failed` with "final_review did not pass" and the review's findings.
+   missing, its `status` is not `"pass"`, or its `output_path` is not the
+   file in `render_report.outputs[0].path`, do not package: write the stage
+   `failed` with what did not match and the review's findings.
 2. **Publish block.** Run:
 
    ```bash

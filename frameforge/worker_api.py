@@ -56,6 +56,8 @@ from frameforge.runner import Runner
 PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")  # the web app's ids; Runner checks again
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 MAX_PHOTOS = 20
+# A small compressed file can still decode to a huge bitmap; refuse it before decoding.
+MAX_PHOTO_PIXELS = 40_000_000
 SERVABLE_PREFIXES = ("artifacts/asset_review/", "renders/")
 MIN_TOKEN_LENGTH = 32
 # Base64 is 4/3 the size of the bytes; anything longer than this is over the
@@ -151,8 +153,10 @@ class WorkerService:
                     with Image.open(photo_dir / name) as img:
                         img.verify()
                     with Image.open(photo_dir / name) as img:
+                        if img.width * img.height > MAX_PHOTO_PIXELS:
+                            raise ServiceError(400, f"photo {name} has more than {MAX_PHOTO_PIXELS:,} pixels")
                         img.load()  # verify() does not decode the pixels; load() does
-                except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+                except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                     raise ServiceError(400, f"photo {name} is not a readable image") from None
             sheet = tmp_path / "product_sheet.md"
             sheet.write_text(str(body["product_sheet"]), encoding="utf-8")
@@ -323,7 +327,7 @@ def create_app(service: Optional[WorkerService] = None, token: Optional[str] = N
             raise HTTPException(status_code=413, detail="request too large")
         try:
             data = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise HTTPException(status_code=400, detail="send a JSON object") from None
         # Decoding and resizing photos is slow, blocking work: keep it off the event loop.
         from starlette.concurrency import run_in_threadpool
