@@ -20,8 +20,6 @@ from typing import Any
 
 from frameforge import TARGET_HEIGHT, TARGET_SECONDS, TARGET_WIDTH
 
-DURATION_TOLERANCE = 0.05  # ffprobe rounding; 61.95 s counts as 62
-
 
 @dataclass
 class CheckResult:
@@ -47,7 +45,8 @@ def probe(path: Path) -> dict[str, Any]:
     data = json.loads(out)
     video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
     audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
-    duration = float(data.get("format", {}).get("duration") or (video or {}).get("duration") or 0)
+    # The picture is what must run 62 s: a long audio track must not hide a short video.
+    duration = float((video or {}).get("duration") or data.get("format", {}).get("duration") or 0)
     return {
         "duration_seconds": round(duration, 3),
         "width": int(video["width"]) if video else 0,
@@ -72,9 +71,9 @@ def check_render(
     except (RuntimeError, subprocess.CalledProcessError, ValueError, KeyError) as exc:
         return CheckResult(False, [f"could not probe {path}: {exc}"])
     problems = []
-    if info["duration_seconds"] + DURATION_TOLERANCE < min_seconds:
+    if info["duration_seconds"] < min_seconds:
         problems.append(
-            f"too short: {info['duration_seconds']:.2f} s, needs at least {min_seconds:.0f} s"
+            f"too short: {info['duration_seconds']:.3f} s, needs at least {min_seconds:.1f} s"
         )
     if (info["width"], info["height"]) != (width, height):
         problems.append(f"wrong size: {info['width']}x{info['height']}, needs {width}x{height}")
@@ -83,12 +82,30 @@ def check_render(
     return CheckResult(not problems, problems, info)
 
 
+class CheckpointUnreadable(ValueError):
+    pass
+
+
 def _read_checkpoint_artifacts(project_dir: Path, stage: str) -> dict[str, Any]:
+    """A stage's artifacts; {} if it has no checkpoint. Raises CheckpointUnreadable if it is broken."""
     path = project_dir / f"checkpoint_{stage}.json"
     if not path.is_file():
         return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f).get("artifacts", {}) or {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise CheckpointUnreadable(f"checkpoint_{stage}.json cannot be read: {exc}") from None
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    if artifacts is None:
+        return {}
+    if not isinstance(artifacts, dict):
+        raise CheckpointUnreadable(f"checkpoint_{stage}.json artifacts is not an object")
+    return artifacts
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def on_screen_lines(project_dir: Path) -> list[str]:
@@ -103,14 +120,18 @@ def check_captions(project_dir: Path) -> CheckResult:
     lines = on_screen_lines(project_dir)
     if not lines:
         return CheckResult(False, ["on_screen_text.md is missing or empty"])
-    edit = _read_checkpoint_artifacts(project_dir, "edit").get("edit_decisions", {})
-    words = ((edit.get("metadata") or {}).get("captions") or {}).get("words") or []
-    if not words:
+    try:
+        edit = _dict(_read_checkpoint_artifacts(project_dir, "edit").get("edit_decisions"))
+    except CheckpointUnreadable as exc:
+        return CheckResult(False, [str(exc)])
+    words = _dict(_dict(edit.get("metadata")).get("captions")).get("words") or []
+    if not isinstance(words, list) or not words:
         return CheckResult(False, ["edit_decisions.metadata.captions.words is empty"])
 
     shown: list[str] = []
     current: list[str] = []
     for w in words:
+        w = _dict(w)
         current.append(str(w.get("word", "")))
         if w.get("pageBreakAfter"):
             shown.append(" ".join(current))
@@ -122,6 +143,8 @@ def check_captions(project_dir: Path) -> CheckResult:
     problems = [f"caption line not in on_screen_text.md: {text!r}" for text in shown if text not in allowed]
     missing = [line for line in lines if line not in shown]
     problems += [f"typed line never shown as a caption: {line!r}" for line in missing]
+    extra = sorted({text for text in shown if text in allowed and shown.count(text) > lines.count(text)})
+    problems += [f"typed line shown more often than it was typed: {text!r}" for text in extra]
     info = {"caption_lines": shown, "unused_typed_lines": missing}
     return CheckResult(not problems, problems, info)
 
@@ -129,25 +152,33 @@ def check_captions(project_dir: Path) -> CheckResult:
 def check_publish(project_dir: Path, *, probe_fn=probe) -> CheckResult:
     """The publish block: final render length/size plus the product-match verdicts."""
     problems: list[str] = []
-    compose = _read_checkpoint_artifacts(project_dir, "compose").get("render_report", {})
+    try:
+        compose = _dict(_read_checkpoint_artifacts(project_dir, "compose").get("render_report"))
+        assets = _dict(_read_checkpoint_artifacts(project_dir, "assets").get("asset_manifest"))
+    except CheckpointUnreadable as exc:
+        return CheckResult(False, [str(exc)])
     outputs = compose.get("outputs") or []
-    if not outputs:
+    first = _dict(outputs[0]) if isinstance(outputs, list) and outputs else {}
+    if not isinstance(first.get("path"), str) or not first["path"]:
         return CheckResult(False, ["no render_report outputs; compose has not finished"])
-    render_path = Path(outputs[0]["path"])
+    render_path = Path(first["path"])
     if not render_path.is_absolute():
         candidate = project_dir / render_path
         render_path = candidate if candidate.exists() else Path.cwd() / render_path
     render = check_render(render_path, probe_fn=probe_fn)
     problems.extend(render.problems)
 
-    assets = _read_checkpoint_artifacts(project_dir, "assets").get("asset_manifest", {})
-    match = (assets.get("metadata") or {}).get("product_match") or {}
+    match = _dict(_dict(assets.get("metadata")).get("product_match"))
     if not match:
         problems.append("asset_manifest.metadata.product_match is missing")
-    bad = sorted(k for k, v in match.items() if not (isinstance(v, dict) and v.get("matches_photo")))
+    # Only a real JSON true counts: "false", 1 or "yes" do not unlock publishing.
+    bad = sorted(str(k) for k, v in match.items() if not (isinstance(v, dict) and v.get("matches_photo") is True))
     if bad:
         problems.append("clips that do not match their photo: " + ", ".join(bad))
-    clip_ids = sorted(a["id"] for a in assets.get("assets") or [] if a.get("type") == "video" and a.get("id"))
+    asset_list = assets.get("assets") if isinstance(assets.get("assets"), list) else []
+    clip_ids = sorted(
+        str(a["id"]) for a in map(_dict, asset_list) if a.get("type") == "video" and a.get("id")
+    )
     unchecked = [c for c in clip_ids if c not in match]
     if unchecked:
         problems.append("clips with no product-match verdict: " + ", ".join(unchecked))

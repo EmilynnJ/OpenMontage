@@ -19,11 +19,15 @@ returns (or waits with ``--wait``). Otherwise it gives the director one turn
 and looks again.
 
 What it enforces outside the director:
-  * Gates: a gated stage marked completed without a matching signed approval
-    in the runner's ledger stops the run (``gate_violation``).
-  * Budget: the cap lives in the runner's state, not in the project. Spend at
-    or over the cap, or a ``cost_log.json`` whose total was raised above the
-    cap, stops the run.
+  * Gates: a gated stage marked completed stops the run (``gate_violation``)
+    unless the last decision in the runner's signed ledger for that stage is
+    an ``approve`` for exactly the checkpoint revision now on disk. A stage
+    whose gate policy cannot be read counts as gated.
+  * Budget: the cap lives in the runner's state, not in the project. Provider
+    spend at or over the cap, a ``cost_log.json`` whose total was raised above
+    the cap or cannot be read, or a turn whose cost cannot be read, stops the
+    run. The director's own model spend is tracked separately and has its own
+    optional cap (``--director-budget``).
   * Publish: an approval for ``publish`` is refused unless
     ``frameforge.checks.check_publish`` passes (>= 62 s, 1080x1920, every clip
     matches its photo, captions are the owner's words).
@@ -38,6 +42,7 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
 import os
 import shutil
 import sys
@@ -46,8 +51,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from frameforge import PIPELINE
-from frameforge.approvals import ApprovalQueue, default_state_dir
+from frameforge import PIPELINE, validate_project_id
+from frameforge.approvals import ApprovalQueue, checkpoint_revision, default_state_dir
 from frameforge.checks import check_publish
 from frameforge.director import redact, run_turn
 from frameforge.product_photos import PHOTO_EXTENSIONS, prepare_project
@@ -55,7 +60,7 @@ from lib.paths import REPO_ROOT
 
 TERMINAL = {
     "finished", "stopped", "gate_violation", "budget_reached", "budget_tampered",
-    "budget_unreadable", "stalled", "failed",
+    "budget_unreadable", "director_budget_reached", "stalled", "failed",
 }
 MAX_IDLE_TURNS = 2
 
@@ -96,7 +101,7 @@ class Runner:
     ):
         from lib import paths
 
-        self.project_id = project_id
+        self.project_id = validate_project_id(project_id)
         self.state_dir = state_dir or default_state_dir()
         self.projects_dir = projects_dir or paths.PROJECTS_DIR
         self.repo_root = repo_root
@@ -170,13 +175,16 @@ class Runner:
         budget_usd: float,
         pipeline: str = PIPELINE,
         style: Optional[str] = "apothecary-noir",
+        director_budget_usd: Optional[float] = None,
     ) -> dict[str, Any]:
         from lib.checkpoint import init_project
 
         if self.load_state():
             raise RuntimeError(f"project {self.project_id} already exists; use resume")
-        if budget_usd <= 0:
-            raise ValueError("budget must be above zero")
+        budget_usd = _positive_money(budget_usd, "budget")
+        if director_budget_usd is not None:
+            director_budget_usd = _positive_money(director_budget_usd, "director budget")
+        self._gated_stages(pipeline)  # an unknown pipeline fails here, before anything is written
         init_project(
             self.project_id, title=title, pipeline_type=pipeline,
             pipeline_dir=self.projects_dir, style_playbook=style,
@@ -194,12 +202,12 @@ class Runner:
             "project_id": self.project_id,
             "pipeline": pipeline,
             "title": title,
-            "budget_cap_usd": round(float(budget_usd), 2),
+            "budget_cap_usd": round(budget_usd, 2),
+            "director_budget_usd": round(director_budget_usd, 2) if director_budget_usd is not None else None,
             "status": "ready",
             "session_id": None,
             "turns": 0,
             "director_cost_usd": 0.0,
-            "pre_approved_stages": [],
             "started_at": _now(),
         }
         self.save_state(state)
@@ -218,16 +226,40 @@ class Runner:
                 continue
         return out
 
-    def _fingerprint(self) -> dict[str, tuple]:
+    def _fingerprint(self) -> dict[str, str]:
+        """What each checkpoint says, ignoring its timestamp, so a bare rewrite is not progress."""
         return {
-            stage: (cp.get("status"), cp.get("timestamp"), cp.get("human_approved"))
+            stage: json.dumps({k: v for k, v in cp.items() if k != "timestamp"}, sort_keys=True, default=str)
             for stage, cp in self._checkpoints().items()
         }
 
     def _gated_stages(self, pipeline: str) -> list[str]:
-        from lib.checkpoint import _stage_requires_approval, get_pipeline_stages
+        """Stages that need the owner's approval. Fails closed.
 
-        return [s for s in get_pipeline_stages(pipeline) if _stage_requires_approval(pipeline, s)]
+        The manifest must load; a stage counts as gated unless it explicitly
+        says ``human_approval_default: false``.
+        """
+        from lib.pipeline_loader import get_stage_order, load_pipeline_readonly
+
+        try:
+            manifest = load_pipeline_readonly(pipeline)
+        except Exception as exc:  # noqa: BLE001 - any failure means the gate policy is unknown
+            raise RuntimeError(f"cannot read the gate policy for pipeline {pipeline!r}: {exc}") from exc
+        defaults = {st.get("name"): st.get("human_approval_default") for st in manifest.get("stages", [])}
+        return [stage for stage in get_stage_order(manifest) if defaults.get(stage) is not False]
+
+    def revision(self, stage: str) -> str:
+        return checkpoint_revision(self._checkpoints().get(stage))
+
+    def submit_approval(
+        self, stage: str, decision: str, notes: str = "", approved_by: str = "owner", revision: Optional[str] = None,
+    ):
+        """Sign the owner's decision for the revision of ``stage`` that is waiting now."""
+        if decision == "approve" and not revision:
+            if stage not in self._checkpoints():
+                raise ValueError(f"stage {stage!r} has no checkpoint to approve yet")
+            revision = self.revision(stage)
+        return self.queue.submit(stage, decision, notes, approved_by, revision or "")
 
     def next_stage(self, pipeline: str) -> Optional[str]:
         from lib.checkpoint import get_pipeline_stages
@@ -240,17 +272,30 @@ class Runner:
         return None
 
     def check_gates(self, state: dict[str, Any]) -> list[str]:
-        """Gated stages written completed without a signed approval from outside."""
-        approved = self.queue.approved_stages() | set(state.get("pre_approved_stages", []))
+        """Gated stages written completed without the owner's signed approval of that exact revision."""
         violations = []
+        checkpoints = self._checkpoints()
         for stage in self._gated_stages(state["pipeline"]):
-            cp = self._checkpoints().get(stage)
-            if cp and cp.get("status") == "completed" and stage not in approved:
+            cp = checkpoints.get(stage)
+            if not cp or cp.get("status") != "completed":
+                continue
+            latest = self.queue.latest(stage)
+            if latest is None or latest.decision != "approve" or latest.revision != checkpoint_revision(cp):
                 violations.append(stage)
         return violations
 
     def check_budget(self, state: dict[str, Any]) -> Optional[str]:
-        cap = float(state["budget_cap_usd"])
+        try:
+            cap = _positive_money(state.get("budget_cap_usd"), "budget")
+            director_spent = float(state.get("director_cost_usd", 0) or 0)
+            director_cap = state.get("director_budget_usd")
+            director_cap = None if director_cap is None else _positive_money(director_cap, "director budget")
+        except (TypeError, ValueError):
+            return "budget_unreadable"
+        if not math.isfinite(director_spent) or director_spent < 0:
+            return "budget_unreadable"
+        if director_cap is not None and director_spent >= director_cap - 1e-6:
+            return "director_budget_reached"
         log_path = self.project_dir / "cost_log.json"
         if not log_path.exists():
             return None
@@ -262,6 +307,8 @@ class Runner:
             total = float(log.get("budget_total_usd", 0) or 0)
             spent = float(log.get("budget_spent_usd", 0) or 0)
         except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
+            return "budget_unreadable"
+        if not (math.isfinite(total) and math.isfinite(spent)) or spent < 0:
             return "budget_unreadable"
         if total > cap + 1e-6:
             return "budget_tampered"
@@ -302,7 +349,8 @@ class Runner:
         elif approval.decision == "approve":
             action = (
                 f"Re-write the '{approval.stage}' checkpoint with status 'completed' and human_approved=True, "
-                f"then continue to the next stage until the next approval gate."
+                f"keeping its artifacts exactly as they are (the owner approved those; any change voids the "
+                f"approval), then continue to the next stage until the next approval gate."
             )
         elif approval.decision == "revise":
             action = (
@@ -338,7 +386,11 @@ class Runner:
         if unapplied.get("stage") != stage or unapplied.get("attempts", 0) >= 2:
             return None
         for approval in reversed(self.queue.ledger()):
-            if approval.approval_id == unapplied.get("approval_id") and approval.decision == "approve":
+            if (
+                approval.approval_id == unapplied.get("approval_id")
+                and approval.decision == "approve"
+                and approval.revision == self.revision(stage)
+            ):
                 return approval
         return None
 
@@ -348,6 +400,7 @@ class Runner:
             "project_id": self.project_id,
             "stage": stage,
             "since": cp.get("timestamp"),
+            "revision": checkpoint_revision(cp),
             "checkpoint": str(self.project_dir / f"checkpoint_{stage}.json"),
             "artifacts": sorted((cp.get("artifacts") or {}).keys()),
             "summary": redact(json.dumps((cp.get("metadata") or {}))[:4000]),
@@ -379,6 +432,7 @@ class Runner:
             cwd=self.repo_root,
             timeout_seconds=timeout,
             should_stop=self.stop_requested,
+            state_dir=self.state_dir,
         )
         if not result.ok and state.get("session_id") and not result.stopped:
             # A lost or expired session: start a fresh one that resumes from checkpoints.
@@ -387,12 +441,16 @@ class Runner:
             result = run_turn(
                 prompt, system_prompt=self._system_prompt(state), session_id=None,
                 cwd=self.repo_root, timeout_seconds=timeout, should_stop=self.stop_requested,
+                state_dir=self.state_dir,
             )
         state["session_id"] = result.session_id
+        if not result.cost_valid:
+            state["cost_unreadable"] = True
         state["director_cost_usd"] = round(float(state.get("director_cost_usd", 0)) + result.cost_usd, 4)
         turn_log = {
             "turn": state["turns"], "kind": label, "ok": result.ok, "exit_code": result.exit_code,
-            "stopped": result.stopped, "cost_usd": result.cost_usd, "result": result.result_text,
+            "stopped": result.stopped, "cost_usd": result.cost_usd, "cost_valid": result.cost_valid,
+            "result": result.result_text,
             "stderr": result.stderr,
         }
         with open(self.root / "turns" / f"{state['turns']:04d}.json", "w", encoding="utf-8") as f:
@@ -432,7 +490,7 @@ class Runner:
                 violations = self.check_gates(state)
                 if violations:
                     return self._finish(state, "gate_violation", stages=violations)
-                budget = self.check_budget(state)
+                budget = "budget_unreadable" if state.get("cost_unreadable") else self.check_budget(state)
                 if budget:
                     return self._finish(state, budget, budget_cap_usd=state["budget_cap_usd"])
 
@@ -450,7 +508,7 @@ class Runner:
                 if cp and cp.get("status") == "failed" and not first:
                     # A failed stage (for example the publish block) goes back to the
                     # owner. Only their revise/approve message starts another turn.
-                    retry = self.queue.take(stage)
+                    retry = self.queue.take(stage, checkpoint_revision(cp))
                     if retry is None or retry.decision == "reject":
                         self._write_pending(stage)
                         return self._finish(state, "failed", stage=stage, error=redact(str(cp.get("error") or "")))
@@ -463,7 +521,7 @@ class Runner:
                     changed = self._director_turn(state, self._first_prompt(state), "start")
                     first = False
                 elif cp and cp.get("status") == "awaiting_human":
-                    approval = self.queue.take(stage)
+                    approval = self.queue.take(stage, checkpoint_revision(cp))
                     if approval is None:
                         approval = self._unapplied_approval(state, stage)
                     if approval is None:
@@ -526,6 +584,16 @@ class Runner:
         }
 
 
+def _positive_money(value: Any, name: str) -> float:
+    """A finite amount above zero, or ValueError (NaN and infinity would disable the cap)."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number")
+    amount = float(value)
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError(f"{name} must be a finite amount above zero")
+    return amount
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FrameForge unattended runner")
     parser.add_argument("--state-dir", type=Path, default=None)
@@ -538,7 +606,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--product-sheet", type=Path, required=True)
     s.add_argument("--on-screen-text", type=Path, required=True)
     s.add_argument("--photos", type=Path, required=True)
-    s.add_argument("--budget", type=float, required=True)
+    s.add_argument("--budget", type=float, required=True, help="cap on provider spend (clips, music, voice), USD")
+    s.add_argument("--director-budget", type=float, default=None,
+                   help="optional cap on the AI director's own model spend, USD")
     s.add_argument("--pipeline", default=PIPELINE)
     s.add_argument("--style", default="apothecary-noir")
     s.add_argument("--wait", action="store_true", help="keep running and wait for approvals")
@@ -553,25 +623,28 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--decision", choices=["approve", "revise", "reject"], default="approve")
     a.add_argument("--notes", default="")
     a.add_argument("--by", default="owner")
+    a.add_argument("--revision", default=None,
+                   help="revision from pending.json; defaults to the checkpoint waiting now")
 
     for name in ("stop", "status"):
         p = sub.add_parser(name)
         p.add_argument("--project-id", required=True)
 
     args = parser.parse_args(argv)
-    runner = Runner(args.project_id, state_dir=args.state_dir)
     try:
+        runner = Runner(args.project_id, state_dir=args.state_dir)
         if args.cmd == "start":
             runner.start(
                 title=args.title, brief=args.brief.read_text(encoding="utf-8"),
                 product_sheet=args.product_sheet, on_screen_text=args.on_screen_text,
                 photos=args.photos, budget_usd=args.budget, pipeline=args.pipeline, style=args.style,
+                director_budget_usd=args.director_budget,
             )
             out: Any = runner.run(wait=args.wait)
         elif args.cmd == "resume":
             out = runner.run(wait=args.wait)
         elif args.cmd == "approve":
-            out = runner.queue.submit(args.stage, args.decision, args.notes, args.by).to_dict()
+            out = runner.submit_approval(args.stage, args.decision, args.notes, args.by, args.revision).to_dict()
             out.pop("signature", None)
         elif args.cmd == "stop":
             runner.request_stop()

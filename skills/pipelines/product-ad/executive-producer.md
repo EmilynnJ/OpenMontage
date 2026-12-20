@@ -19,7 +19,7 @@ Every product-ad project folder `projects/<project_id>/` must contain:
 |------|------------|-----------|
 | `product_sheet.md` | What is true about the products: materials, finish, contents, what they must never look like | **Stop.** Ask the owner for it. Do not write it yourself. |
 | `on_screen_text.md` | Every word that may appear on screen, typed by the owner, one caption beat per line | **Stop.** Ask the owner for it. Do not draft it. |
-| `assets/images/product/photos.json` | Manifest of prepared photos, written by `python -m frameforge.product_photos` | Run that command on `assets/images/product/originals/` |
+| `assets/images/product/photos.json` | Manifest of prepared photos, written by `python -m frameforge.product_photos` | Run `python -m frameforge.product_photos projects/<project_id>` (the project folder, not `originals/`) |
 | `assets/images/product/*.png` | The owner's photos, each padded onto a clean 1080x1920 canvas | Same command |
 
 Read `product_sheet.md` in full at the start of every session, including when
@@ -61,7 +61,7 @@ EP_STATE:
    drawn at compose time as word-level captions. Never fix the owner's
    spelling or wording; if a line looks like a typo, ask at the script gate.
 4. **62 seconds, vertical.** The finished render is 1080x1920 and at least
-   62.0 seconds. `python -m frameforge.checks publish` must pass before the
+   62.0 seconds. `python -m frameforge.checks publish projects/<project_id>` must pass before the
    publish stage may be written.
 5. **Budget.** The cap is set outside you. Never edit `cost_log.json`'s
    `budget_total_usd`, never raise a cap, and stop at the cap.

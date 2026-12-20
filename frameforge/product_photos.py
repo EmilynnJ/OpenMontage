@@ -26,7 +26,7 @@ from PIL import Image, ImageOps
 
 from frameforge import TARGET_HEIGHT, TARGET_WIDTH
 
-PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".tif", ".tiff"}
+PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}  # what Pillow opens; no HEIC
 DEFAULT_BACKGROUND = "#0E0D0C"
 MAX_UPSCALE = 2.0
 

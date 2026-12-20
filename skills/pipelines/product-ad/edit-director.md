@@ -16,8 +16,10 @@ of at least 62 seconds and time the owner's words for word-level captions.
 ## Process
 
 1. `cuts[]`: one per shot, in scene order, trimmed to the scene plan's hold.
-   Keep `render_runtime` and `renderer_family` exactly as locked in the
-   proposal. Transitions: at most three kinds, from the playbook.
+   Keep `render_runtime`, `renderer_family` and `composition_mode` exactly as
+   locked in the proposal (copy `bespoke` too if the proposal has one; this
+   pipeline uses `templated`, so it normally has none). Transitions: at most
+   three kinds, from the playbook.
 2. Total body duration must be **at least 62.0 seconds**. If clips run short,
    hold the last frame or slow a clip slightly; do not loop the same clip
    twice in a row.
@@ -26,9 +28,13 @@ of at least 62 seconds and time the owner's words for word-level captions.
    ```json
    {
      "words": [{"word": "Hand", "startMs": 1200, "endMs": 1550}, ...],
-     "wordsPerPage": 4
+     "wordsPerPage": 4,
+     "highlightColor": "#D9A441"
    }
    ```
+
+   `highlightColor` is the active word's color: the playbook's amber
+   (`color_palette.primary[0]`), never the near-black background.
 
    - Split each script line on spaces. Each token is one `word`, exactly as
      typed (keep punctuation attached).

@@ -49,9 +49,20 @@ and `photo_id` from `photos.json`.
 
 ### 3. Music and voice
 
-Default to `pixabay_music`; reach for `music_gen` only if the owner approved
-it in the proposal. Narration only if the script has narration lines, spoken
-exactly as written.
+Every ad needs a music bed (the render check fails without audio).
+
+1. **Music.** Default to `pixabay_music`: search for a track of at least 62 s
+   that fits the playbook's mood, download it to `assets/audio/music.mp3`.
+   Use `music_gen` only if the owner approved it in the proposal.
+2. **Voice.** Only if the script's `metadata.narration_enabled` is `true`:
+   make one `tts` track per narration line, spoken exactly as written, into
+   `assets/audio/`. If it is `false` or missing, make no voice track.
+3. Register every audio file in `assets[]` like a clip: `id`, `type:
+   "music"` or `"narration"`, `path`, `source_tool`, `provider`,
+   `duration_seconds`, `cost_usd`, and its licence in `metadata.licenses`
+   (`{asset_id: {"source": ..., "license": ..., "url": ...}}`). Reserve and
+   reconcile the cost as for clips.
+4. Do not write the checkpoint until the music track is registered.
 
 ### 4. Build the review sheet (mandatory before the gate)
 
@@ -61,16 +72,28 @@ python -m frameforge.contact_sheet projects/<project_id>
 
 It writes `artifacts/asset_review/<asset_id>.png` — the source photo on the
 left, then the first, middle and last frame of the clip — and
-`artifacts/asset_review/index.json`. Open every sheet yourself first. Reject
-and regenerate (within the revision limit and budget) any clip where:
+`artifacts/asset_review/index.json`. Open every sheet yourself first.
+
+Three frames can miss lettering or a change that comes and goes, so also
+sample each clip densely before you give a verdict:
+
+```bash
+ffmpeg -v error -i <clip> -vf fps=2,scale=270:-1,tile=6x0 artifacts/asset_review/<asset_id>_strip.png
+```
+
+That is one frame every half second in a single strip image. Look at the
+whole strip. Reject and regenerate (within the revision limit and budget) any
+clip where, in any frame:
 
 - the wax finish, color or drips changed,
 - the contents changed (herbs, powder) or new items appeared (beads, layers),
 - the bottle or vial shape, cap or label changed,
 - any letters or text appeared in the frame.
 
-Write each verdict to `metadata.product_match` as
-`{asset_id: {"matches_photo": true|false, "notes": "..."}}`.
+Write a verdict for **every** video asset to `metadata.product_match` as
+`{asset_id: {"matches_photo": true|false, "notes": "..."}}`. Use JSON
+`true`/`false`, not text: the publish check counts only a real `true`, and
+a clip with no verdict blocks publishing.
 
 ## Gate
 

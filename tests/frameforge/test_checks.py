@@ -13,7 +13,7 @@ def test_render_must_be_62_seconds_vertical_with_audio(tmp_path):
     f = tmp_path / "x.mp4"
     f.write_bytes(b"0")
     assert check_render(f, probe_fn=_probe(62.0)).ok
-    assert check_render(f, probe_fn=_probe(61.97)).ok  # ffprobe rounding
+    assert not check_render(f, probe_fn=_probe(61.97)).ok  # 62 s means 62 s
     short = check_render(f, probe_fn=_probe(58.0))
     assert not short.ok and "too short" in short.problems[0]
     assert not check_render(f, probe_fn=_probe(62.0, 1920, 1080)).ok
@@ -96,3 +96,44 @@ def test_a_clip_with_no_verdict_blocks_publish(tmp_path):
         "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
     result = check_publish(project, probe_fn=_probe(62.4))
     assert not result.ok and any("no product-match verdict: s02" in p for p in result.problems)
+
+
+def test_only_a_real_true_verdict_counts_and_broken_checkpoints_fail_closed(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    (project / "renders").mkdir()
+    (project / "renders" / "final.mp4").write_bytes(b"0")
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    for verdict in ("false", "true", 1, None):
+        _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": verdict}}}}})
+        assert not check_publish(project, probe_fn=_probe(62.4)).ok, verdict
+    (project / "checkpoint_assets.json").write_text("{broken")
+    broken = check_publish(project, probe_fn=_probe(62.4))
+    assert not broken.ok and "cannot be read" in broken.problems[0]
+    (project / "checkpoint_edit.json").write_text("{broken")
+    assert not check_captions(project).ok
+
+
+def test_a_typed_line_shown_twice_fails(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\nSealed with intention\n")
+    words = _words("Hand poured in Ohio", "Sealed with intention", "Hand poured in Ohio")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": words}}}})
+    result = check_captions(project)
+    assert not result.ok and "more often" in result.problems[0]
+
+
+def test_duration_comes_from_the_video_stream_not_the_container(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from frameforge import checks
+
+    fake = {"format": {"duration": "70.0"}, "streams": [
+        {"codec_type": "video", "width": 1080, "height": 1920, "duration": "40.0"},
+        {"codec_type": "audio", "duration": "70.0"}]}
+    monkeypatch.setattr(checks.shutil, "which", lambda _n: "/usr/bin/ffprobe")
+    monkeypatch.setattr(checks.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 0, stdout=json.dumps(fake)))
+    assert checks.probe(tmp_path / "x.mp4")["duration_seconds"] == 40.0

@@ -25,8 +25,10 @@ taste_profile:
 
 visual_language:
   color_palette:
-    primary: ["#0E0D0C", "#1C1A17"]
-    accent: ["#D9A441", "#8C6A3F"]
+    # primary[0] becomes the caption highlight in the Remotion theme, so it is
+    # the candle amber; the near-black field is the background.
+    primary: ["#D9A441", "#8C6A3F"]
+    accent: ["#8C6A3F", "#D9A441"]
     background: "#0E0D0C"
     text: "#F3EDE2"
     muted: "#A39B8E"

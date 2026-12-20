@@ -16,6 +16,8 @@ Endpoints:
     GET  /projects/{id}                  status, pending approval, stage list
     POST /projects/{id}/run              resume a stopped or waiting run
     POST /projects/{id}/approvals        approve / revise / reject a stage
+                                         (send the pending "revision" to approve
+                                         exactly what the owner looked at)
     POST /projects/{id}/stop             Stop button
     GET  /projects/{id}/files/{path}     review sheets and renders only
     GET  /health
@@ -29,6 +31,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+import math
 import os
 import re
 import tempfile
@@ -47,7 +50,7 @@ except ImportError:  # the service layer works without the web stack
 from frameforge.product_photos import PHOTO_EXTENSIONS
 from frameforge.runner import Runner
 
-PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")  # the web app's ids; Runner checks again
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 MAX_PHOTOS = 20
 SERVABLE_PREFIXES = ("artifacts/asset_review/", "renders/")
@@ -93,7 +96,7 @@ class WorkerService:
             budget = float(body.get("budget_usd", 0))
         except (TypeError, ValueError):
             raise ServiceError(400, "budget_usd must be a number") from None
-        if not 0 < budget <= 100:
+        if not math.isfinite(budget) or not 0 < budget <= 100:
             raise ServiceError(400, "budget_usd must be above 0 and at most 100")
         photos = body.get("photos") or []
         if not photos or len(photos) > MAX_PHOTOS:
@@ -171,7 +174,12 @@ class WorkerService:
         if stage not in get_pipeline_stages(state["pipeline"]):
             raise ServiceError(400, f"unknown stage: {stage}")
         try:
-            approval = runner.queue.submit(stage, decision, str(body.get("notes", ""))[:4000], str(body.get("by", "owner"))[:80])
+            revision = body.get("revision")
+            if revision is not None and not isinstance(revision, str):
+                raise ValueError("revision must be text")
+            approval = runner.submit_approval(
+                stage, decision, str(body.get("notes", ""))[:4000], str(body.get("by", "owner"))[:80], revision,
+            )
         except ValueError as exc:
             raise ServiceError(400, str(exc)) from None
         self.run_project(project_id)
@@ -220,6 +228,11 @@ def create_app(service: Optional[WorkerService] = None, token: Optional[str] = N
     from fastapi import Depends, FastAPI, Header, HTTPException
     from fastapi.responses import FileResponse, JSONResponse
 
+    from frameforge.approvals import SECRET_ENV
+
+    if not os.environ.get(SECRET_ENV):
+        # A served worker never falls back to a secret file in the state folder.
+        raise RuntimeError(f"{SECRET_ENV} must be set for the worker")
     service = service or WorkerService()
     token = token or _token()
     app = FastAPI(title="FrameForge worker", docs_url=None, redoc_url=None, openapi_url=None)

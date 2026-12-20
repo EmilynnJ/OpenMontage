@@ -24,9 +24,18 @@ Second stage of `product-ad`. You lay the owner's typed lines onto a
 3. Time the beats so `total_duration_seconds` is 62. Give each line enough
    hold to be read: about 0.35 s per word plus 0.8 s, never less than 1.6 s.
    Lines may sit over more than one shot.
-4. If you use narration, the narration text is also taken from the owner's
-   lines. If the owner supplied none for narration, the ad has no narration;
-   music and captions carry it.
+   - Add up those minimum holds first. If they come to **more than 62
+     seconds**, the lines cannot all be read in one ad: do not shorten or drop
+     a line. Write the stage `awaiting_human` with the totals in
+     `metadata.questions_for_owner` ("Your lines need about N s to read; which
+     should I leave out, or may the ad run longer?") and end your turn.
+   - If they come to less, hold lines longer to fill 62 s and say so at the
+     gate.
+4. Narration follows the approved proposal's `metadata.narration_enabled`.
+   Copy it to `metadata.narration_enabled` in the script. When it is `true`,
+   each section's narration is the same owner line as its on-screen text,
+   word for word. When it is `false` or missing, write no narration: music and
+   captions carry the ad, and the asset stage makes no voice track.
 5. Set `metadata.on_screen_text_verbatim: true` only after you have compared
    every section to the file and they match exactly. Put the comparison in
    `metadata.verbatim_check` as a list of `{line_number, text, matches}`.

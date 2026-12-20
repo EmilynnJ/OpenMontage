@@ -20,11 +20,13 @@ logged.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
 import signal
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -47,6 +49,9 @@ SIGNED_URL_PARAM = re.compile(
     re.IGNORECASE,
 )
 DEFAULT_TOOLS = "Bash Read Write Edit Glob Grep WebSearch WebFetch"
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+# The runner's own state folder: the director is never told where it is.
+STATE_DIR_ENV = "FRAMEFORGE_STATE_DIR"
 
 
 def director_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -61,7 +66,7 @@ def director_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     allow = {k.strip() for k in base.get("FRAMEFORGE_PROVIDER_KEYS", "").split(",") if k.strip()}
     env = {}
     for name, value in base.items():
-        if name in RUNNER_ONLY_ENV:
+        if name in RUNNER_ONLY_ENV or name == STATE_DIR_ENV:
             continue
         if allow and SECRET_NAME.search(name) and name not in allow and name not in DIRECTOR_AUTH_ENV:
             continue
@@ -93,9 +98,23 @@ class TurnResult:
     raw: dict[str, Any] = field(default_factory=dict)
     stderr: str = ""
     stopped: bool = False
+    cost_valid: bool = True
 
 
-def build_command(system_prompt: str, session_id: Optional[str]) -> list[str]:
+def state_deny_rules(state_dir: Optional[Path]) -> list[str]:
+    """Claude Code permission rules that keep its file tools out of the runner's state.
+
+    Defence in depth only: a director that can run shell commands as the same
+    OS user can still reach the folder. The real boundary is running the
+    director as another OS user or in a container (see frameforge/README.md).
+    """
+    if state_dir is None:
+        return []
+    root = "/" + str(Path(state_dir).resolve()).lstrip("/")
+    return [f"{tool}(/{root}/**)" for tool in ("Read", "Edit", "Write")]
+
+
+def build_command(system_prompt: str, session_id: Optional[str], state_dir: Optional[Path] = None) -> list[str]:
     custom = os.environ.get("FRAMEFORGE_DIRECTOR_CMD")
     if custom:
         return shlex.split(custom)
@@ -111,6 +130,9 @@ def build_command(system_prompt: str, session_id: Optional[str]) -> list[str]:
         "--allowedTools",
         *os.environ.get("FRAMEFORGE_ALLOWED_TOOLS", DEFAULT_TOOLS).split(),
     ]
+    deny = state_deny_rules(state_dir)
+    if deny:
+        cmd += ["--disallowedTools", *deny]
     if os.environ.get("FRAMEFORGE_MAX_TURNS"):
         cmd += ["--max-turns", os.environ["FRAMEFORGE_MAX_TURNS"]]
     if os.environ.get("FRAMEFORGE_MODEL"):
@@ -149,6 +171,7 @@ def run_turn(
     cwd: Path,
     timeout_seconds: float,
     should_stop=lambda: False,
+    state_dir: Optional[Path] = None,
 ) -> TurnResult:
     """Run one director turn. ``should_stop`` is polled; True kills the turn."""
     env = director_env()
@@ -157,7 +180,7 @@ def run_turn(
         env["FRAMEFORGE_SESSION_ID"] = session_id
     secrets = secret_values()
     proc = subprocess.Popen(
-        build_command(system_prompt, session_id),
+        build_command(system_prompt, session_id, state_dir),
         cwd=str(cwd),
         env=env,
         stdin=subprocess.PIPE,
@@ -167,42 +190,61 @@ def run_turn(
         start_new_session=True,
     )
     stopped = False
-    waited = 0.0
     step = 2.0
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
     stdout = stderr = ""
+    first = True
     try:
-        try:
-            stdout, stderr = proc.communicate(prompt, timeout=step)
-        except subprocess.TimeoutExpired:
-            waited = step
-            while True:
-                if should_stop() or waited >= timeout_seconds:
-                    stopped = should_stop()
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        stdout, stderr = proc.communicate(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                        stdout, stderr = proc.communicate()
-                    break
+        while True:
+            remaining = deadline - time.monotonic()
+            if should_stop() or remaining <= 0:
+                stopped = should_stop()
+                os.killpg(proc.pid, signal.SIGTERM)
                 try:
-                    stdout, stderr = proc.communicate(timeout=step)
-                    break
+                    stdout, stderr = proc.communicate(timeout=20)
                 except subprocess.TimeoutExpired:
-                    waited += step
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    stdout, stderr = proc.communicate()
+                break
+            try:
+                stdout, stderr = proc.communicate(prompt if first else None, timeout=min(step, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                first = False
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
 
     data = _parse_output(stdout or "")
     result_text = redact(str(data.get("result", "")), secrets)
+    cost, cost_valid = _parse_cost(data)
+    sid = data.get("session_id")
+    if not (isinstance(sid, str) and SESSION_ID.match(sid) and redact(sid, secrets) == sid):
+        sid = None
     return TurnResult(
-        ok=proc.returncode == 0 and not data.get("is_error") and not stopped,
-        session_id=data.get("session_id") or session_id,
+        ok=proc.returncode == 0 and not data.get("is_error") and not stopped and cost_valid,
+        session_id=sid or session_id,
         result_text=result_text,
-        cost_usd=float(data.get("total_cost_usd") or data.get("cost_usd") or 0.0),
+        cost_usd=cost,
         exit_code=proc.returncode if proc.returncode is not None else -1,
-        raw=json.loads(redact(json.dumps(data), secrets)) if data else {},
-        stderr=redact((stderr or "")[-4000:], secrets),
+        raw=json.loads(redact(json.dumps(data, default=str), secrets)) if data else {},
+        stderr=redact(stderr or "", secrets)[-4000:],
         stopped=stopped,
+        cost_valid=cost_valid,
     )
+
+
+def _parse_cost(data: dict[str, Any]) -> tuple[float, bool]:
+    """The turn's reported cost. Missing means 0; anything else unreadable is invalid."""
+    raw = data.get("total_cost_usd", data.get("cost_usd"))
+    if raw is None:
+        return 0.0, True
+    if isinstance(raw, bool):
+        return 0.0, False
+    try:
+        cost = float(raw)
+    except (TypeError, ValueError):
+        return 0.0, False
+    if not math.isfinite(cost) or cost < 0:
+        return 0.0, False
+    return cost, True

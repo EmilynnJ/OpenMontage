@@ -8,6 +8,7 @@ unless FAKE_MODE says otherwise:
     FAKE_MODE=sleep   sleeps for a long time (the runner's Stop must end it)
     FAKE_MODE=crash   exits non-zero without touching anything
     FAKE_MODE=spend   writes a cost_log.json that spends the whole cap
+    FAKE_MODE=badcost reports a cost that is not a number
 """
 
 import json
@@ -34,10 +35,10 @@ if mode == "crash":
     sys.exit(3)
 
 
-def write(stage, status, approved=False):
+def write(stage, status, approved=False, artifacts=None):
     data = {"version": "1.0", "project_id": project.name, "pipeline_type": "product-ad", "stage": stage,
             "status": status, "timestamp": f"{time.time():.6f}", "human_approval_required": stage in GATED,
-            "human_approved": approved, "artifacts": {}}
+            "human_approved": approved, "artifacts": artifacts or {}}
     if stage == "compose" and os.environ.get("FAKE_RENDER"):
         data["artifacts"] = {"render_report": {"version": "1.0", "outputs": [
             {"path": os.environ["FAKE_RENDER"], "format": "mp4", "resolution": "1080x1920", "duration_seconds": 62}]}}
@@ -53,7 +54,8 @@ m = re.search(r"APPROVAL\nproject: .*\nstage: (\w+)\ndecision: (\w+)", prompt)
 if m:
     stage, decision = m.groups()
     if decision == "approve":
-        write(stage, "completed", approved=True)
+        # keep the artifacts the owner approved, as the runner's prompt asks
+        write(stage, "completed", approved=True, artifacts=(read(stage) or {}).get("artifacts"))
     elif decision == "revise":
         write(stage, "awaiting_human")
         print(json.dumps({"session_id": "fake-session", "result": "revised", "total_cost_usd": 0.01}))
@@ -80,4 +82,5 @@ for stage in STAGES:
 if mode == "spend":
     (project / "cost_log.json").write_text(json.dumps({"budget_total_usd": 2.0, "budget_spent_usd": 2.0, "entries": []}))
 
-print(json.dumps({"session_id": "fake-session", "result": "turn done, key=fake-secret-SHOULDNOTLEAK123", "total_cost_usd": 0.05}))
+cost = float("nan") if mode == "badcost" else 0.05
+print(json.dumps({"session_id": "fake-session", "result": "turn done, key=fake-secret-SHOULDNOTLEAK123", "total_cost_usd": cost}))

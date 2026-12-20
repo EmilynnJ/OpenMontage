@@ -66,7 +66,9 @@ stages:
     produces:
       - proposal_packet
       - decision_log
-    tools_available: []
+    tools_available:
+      - video_selector
+      - video_compose
     checkpoint_required: true
     human_approval_default: true
     review_focus:
@@ -74,7 +76,7 @@ stages:
       - Every planned shot names a real product photo from assets/images/product/
       - On-screen text comes only from the owner's on_screen_text.md, word for word
       - Target length is 62 seconds, 9:16 vertical, tiktok media profile
-      - render_runtime selection presented both runtimes and is logged
+      - render_runtime selection presented both runtimes, is logged, and locks remotion (word-level captions)
       - Cost estimate has a per-clip breakdown and fits the budget cap
     success_criteria:
       - Schema-valid proposal_packet artifact
@@ -198,7 +200,6 @@ stages:
       - audio_enhance
     tools_available:
       - video_compose
-      - hyperframes_compose
       - audio_mixer
       - video_trimmer
       - color_grade

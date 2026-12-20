@@ -61,6 +61,11 @@ python -m frameforge.runner approve --project-id vials-01 --stage proposal --dec
 python -m frameforge.runner resume  --project-id vials-01
 ```
 
+An approval is for the exact version of the stage that is waiting: the
+command signs the `revision` shown in `pending.json` (a hash of that
+checkpoint's artifacts). If the stage is rewritten after you looked, the old
+approval is refused and the stage waits for a new one.
+
 `--decision revise --notes "..."` sends the stage back for changes;
 `reject` stops the run. Add `--wait` to `start` or `resume` to keep the
 process alive and poll for approvals instead of exiting.
@@ -80,12 +85,36 @@ the approval `inbox/` and the signed `ledger.jsonl`.
 
 | Guard | How |
 |---|---|
-| Gates | Approvals are signed (HMAC-SHA256) with `FRAMEFORGE_APPROVAL_SECRET`, which the director never sees. A gated stage marked completed without a signed approval in the ledger stops the run with `gate_violation`. |
-| Budget | The cap is stored in the runner's state. Spend at the cap stops the run (`budget_reached`); a `cost_log.json` whose total was raised above the cap stops it too (`budget_tampered`). The director's own usage is added up in `director_cost_usd`. |
+| Gates | Approvals are signed (HMAC-SHA256) with `FRAMEFORGE_APPROVAL_SECRET`, which the director never sees, and name the checkpoint revision they approve. Each approval id is used once; a copied or replayed file is rejected. A gated stage marked completed stops the run with `gate_violation` unless the last decision in the ledger for that stage approves exactly the revision on disk. A stage whose gate policy cannot be read counts as gated, and an unknown pipeline is refused at `start`. |
+| Budget | `--budget` caps provider spend (clips, music, voice) and is stored in the runner's state. Spend at the cap stops the run (`budget_reached`); a `cost_log.json` whose total was raised above the cap stops it (`budget_tampered`); a cost log or a turn cost that cannot be read stops it (`budget_unreadable`). The AI director's own model usage is added up in `director_cost_usd`; `--director-budget` caps it separately (`director_budget_reached`), because a Claude plan may already cover that usage. |
 | Publish | A publish approval is refused unless the publish check passes. |
 | Stop | `stop` ends the running director turn (the whole process group) and the loop. |
 | Secrets | The director's environment drops the runner and web-shell secrets. Set `FRAMEFORGE_PROVIDER_KEYS=FAL_KEY,ELEVENLABS_API_KEY` to pass only the keys this project uses. Turn logs and events are redacted. Do not keep a `.env` file with keys on the worker: OpenMontage loads `.env` itself, which would bypass this filter. |
 | One run at a time | A file lock per project. |
+| Project ids | Letters, digits, `-` and `_` only, so an id can never point outside the state or projects folder. |
+
+### Keep the director away from the runner's state (required for real runs)
+
+The signatures only mean something if the director cannot read the approval
+secret or edit `state.json` and the ledger. The runner does what it can from
+the inside: the director is not told `FRAMEFORGE_STATE_DIR`, its environment
+drops `FRAMEFORGE_APPROVAL_SECRET`, and Claude Code is started with
+`--disallowedTools` rules that block its file tools from the state folder.
+But a director that can run shell commands **as the same OS user** can still
+reach that folder. For unattended runs:
+
+1. Set `FRAMEFORGE_APPROVAL_SECRET` in the runner's environment (the web
+   worker refuses to start without it). Do not rely on the generated
+   `.approval_secret` file; set `FRAMEFORGE_REQUIRE_APPROVAL_SECRET=1` to turn
+   that fallback off for the command line too.
+2. Run the director as a different OS user (or in a container) that cannot
+   read `FRAMEFORGE_STATE_DIR`: for example
+   `FRAMEFORGE_DIRECTOR_CMD="sudo -u frameforge-director claude ..."`, with
+   the state folder owned by the runner's user and mode `700`. The director
+   user only needs the OpenMontage folder.
+
+Without step 2, treat the gates as protection against mistakes, not against a
+director that is trying to get around them.
 
 ## The worker API (for the web app)
 
@@ -101,7 +130,7 @@ web app's server should hold that token; the browser never should.
 |---|---|---|
 | `POST /projects` | `project_id, title, brief, product_sheet, on_screen_text, budget_usd, photos: [{name, base64}]` | Creates the project and runs it to the first gate |
 | `GET /projects/{id}` | — | State, pending approval, stage list, provider spend |
-| `POST /projects/{id}/approvals` | `stage, decision (approve/revise/reject), notes` | Signs the approval and resumes the run |
+| `POST /projects/{id}/approvals` | `stage, decision (approve/revise/reject), notes, revision` (the `revision` from the pending approval; defaults to the version waiting now) | Signs the approval and resumes the run |
 | `POST /projects/{id}/stop` | — | Stop button |
 | `POST /projects/{id}/run` | — | Resume |
 | `GET /projects/{id}/files/artifacts/asset_review/<asset>.png` | — | Clip-beside-photo sheets for the phone |

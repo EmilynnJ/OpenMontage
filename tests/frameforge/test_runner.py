@@ -41,12 +41,21 @@ def test_full_run_from_one_command_with_outside_approvals(env, inputs, monkeypat
     assert state["status"] == "awaiting_approval" and state["waiting_for"] == "proposal"
     assert json.loads((r.root / "pending.json").read_text())["stage"] == "proposal"
 
-    for stage in ["proposal", "script", "scene_plan", "assets"]:
-        r.queue.submit(stage, "approve", f"{stage} ok")
+    for stage in ["proposal", "script", "scene_plan"]:
+        r.submit_approval(stage, "approve", f"{stage} ok")
         state = r.run()
+    assert state["waiting_for"] == "assets"
+
+    # the asset gate: the director has recorded a verdict for every clip
+    assets = json.loads((r.project_dir / "checkpoint_assets.json").read_text())
+    assets["artifacts"] = {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}}
+    (r.project_dir / "checkpoint_assets.json").write_text(json.dumps(assets))
+    assert json.loads((r.root / "pending.json").read_text())["stage"] == "assets"
+    r.submit_approval("assets", "approve", "clips match")
+    state = r.run()
     assert state["waiting_for"] == "publish"
 
-    # publish block needs matching clips and verbatim captions
+    # publish block needs verbatim captions
     edit = json.loads((r.project_dir / "checkpoint_edit.json").read_text())
     words = []
     for line in ["Hand poured in Ohio", "Sealed with intention"]:
@@ -54,11 +63,8 @@ def test_full_run_from_one_command_with_outside_approvals(env, inputs, monkeypat
         words += [{"word": t, "startMs": 0, "endMs": 1, "pageBreakAfter": i == len(toks) - 1} for i, t in enumerate(toks)]
     edit["artifacts"] = {"edit_decisions": {"metadata": {"captions": {"words": words}}}}
     (r.project_dir / "checkpoint_edit.json").write_text(json.dumps(edit))
-    assets = json.loads((r.project_dir / "checkpoint_assets.json").read_text())
-    assets["artifacts"] = {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}}
-    (r.project_dir / "checkpoint_assets.json").write_text(json.dumps(assets))
 
-    r.queue.submit("publish", "approve")
+    r.submit_approval("publish", "approve")
     state = r.run()
     assert state["status"] == "finished"
 
@@ -74,9 +80,9 @@ def test_publish_is_refused_when_the_render_is_short(env, inputs, monkeypatch):
     monkeypatch.setenv("FAKE_RENDER", str(make_video(r.project_dir / "renders/final.mp4", 30)))
     r.run()
     for stage in ["proposal", "script", "scene_plan", "assets"]:
-        r.queue.submit(stage, "approve")
+        r.submit_approval(stage, "approve")
         r.run()
-    r.queue.submit("publish", "approve")
+    r.submit_approval("publish", "approve")
     state = r.run()
     assert state["status"] == "awaiting_approval"
     assert any("too short" in p for p in state["detail"]["publish_blocked"])
@@ -176,9 +182,117 @@ def test_a_failed_stage_goes_back_to_the_owner_instead_of_looping(env, inputs, m
     assert state["status"] == "failed" and state["detail"]["stage"] == "proposal"
     assert _calls(r) == []
 
-    r.queue.submit("proposal", "revise", "use the other provider")
+    r.submit_approval("proposal", "revise", "use the other provider")
     state = r.run()
     [call] = _calls(r)
     assert "failed and the owner asks you to try it again" in call["prompt"]
     assert "Do not write human_approved=True" in call["prompt"]
     assert state["status"] == "awaiting_approval" and state["waiting_for"] == "proposal"
+
+
+def test_an_approval_for_an_older_revision_does_not_unlock_the_rewritten_stage(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    r.run()
+    old = r.submit_approval("proposal", "approve", "the first version is fine")
+    # the stage is rewritten after the owner looked at it
+    cp = json.loads((r.project_dir / "checkpoint_proposal.json").read_text())
+    cp["artifacts"] = {"proposal_packet": {"concept_options": ["something else"]}}
+    (r.project_dir / "checkpoint_proposal.json").write_text(json.dumps(cp))
+    state = r.run()
+    assert state["status"] == "awaiting_approval" and state["waiting_for"] == "proposal"
+    assert len(_calls(r)) == 1
+    assert any(old.approval_id[:8] in p.name for p in (r.queue.inbox / "rejected").iterdir())
+
+
+def test_editing_an_approved_stage_afterwards_is_a_gate_violation(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    r.run()
+    r.submit_approval("proposal", "approve")
+    r.run()
+    cp = json.loads((r.project_dir / "checkpoint_proposal.json").read_text())
+    assert cp["status"] == "completed"
+    cp["artifacts"] = {"proposal_packet": {"budget_cap_usd": 500}}
+    (r.project_dir / "checkpoint_proposal.json").write_text(json.dumps(cp))
+    state = r.run()
+    assert state["status"] == "gate_violation" and state["detail"]["stages"] == ["proposal"]
+
+
+def test_a_used_approval_cannot_be_replayed(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    r.run()
+    r.submit_approval("proposal", "approve")
+    r.run()
+    used = next((r.queue.inbox / "processed").glob("*.json"))
+    (r.queue.inbox / used.name).write_bytes(used.read_bytes())
+    assert r.queue.pending() == []
+    assert (r.queue.inbox / "rejected" / used.name).exists()
+
+
+def test_bad_project_ids_budgets_and_pipelines_are_refused(env, inputs, monkeypatch):
+    for bad in ("../escape", "/abs", "a/b", ".hidden", ""):
+        with pytest.raises(ValueError):
+            Runner(bad, state_dir=env["state"], projects_dir=env["projects"])
+    with pytest.raises(ValueError):
+        _start(env, inputs, monkeypatch, project_id="nan-budget", budget=float("nan"))
+    r = Runner("bad-pipe", state_dir=env["state"], projects_dir=env["projects"])
+    with pytest.raises(RuntimeError, match="gate policy"):
+        r.start(title="x", brief="", product_sheet=inputs["sheet"], on_screen_text=inputs["text"],
+                photos=inputs["photos"], budget_usd=1.0, pipeline="no-such-pipeline")
+    assert not (env["projects"] / "bad-pipe").exists()
+
+
+def test_a_turn_whose_cost_cannot_be_read_stops_the_run(env, inputs, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "badcost")
+    r = _start(env, inputs, monkeypatch)
+    state = r.run()
+    assert state["status"] == "budget_unreadable"
+    assert len(_calls(r)) <= 2  # the turn and at most one session retry
+
+
+def test_the_director_budget_is_its_own_cap(env, inputs, monkeypatch):
+    monkeypatch.setenv("FAKE_PROJECT_DIR", str(env["projects"] / "dir-cap"))
+    r = Runner("dir-cap", state_dir=env["state"], projects_dir=env["projects"])
+    r.start(title="x", brief="", product_sheet=inputs["sheet"], on_screen_text=inputs["text"],
+            photos=inputs["photos"], budget_usd=2.0, director_budget_usd=0.08)
+    state = r.run()
+    assert state["status"] == "awaiting_approval"  # the first turn ran
+    r.submit_approval("proposal", "approve")
+    assert r.run()["status"] == "director_budget_reached"
+
+
+def test_director_output_is_checked_before_it_is_kept(monkeypatch, tmp_path):
+    from frameforge import director
+
+    monkeypatch.setenv("FRAMEFORGE_DIRECTOR_CMD", "python3 -c \"import sys; print(sys.argv)\"")
+    monkeypatch.setenv("FRAMEFORGE_TEST_TOKEN", "topsecretvalue123")
+    script = tmp_path / "d.py"
+    script.write_text(
+        "import json, sys\n"
+        "sys.stderr.write('x' * 5000 + 'topsecretvalue123')\n"
+        "print(json.dumps({'session_id': '../topsecretvalue123', 'result': 'ok', 'total_cost_usd': 'lots'}))\n"
+    )
+    monkeypatch.setenv("FRAMEFORGE_DIRECTOR_CMD", f"python3 {script}")
+    result = director.run_turn("hi", system_prompt="", session_id="keep-me", cwd=tmp_path, timeout_seconds=30)
+    assert result.session_id == "keep-me"  # a malformed id is not stored
+    assert not result.cost_valid and not result.ok and result.cost_usd == 0.0
+    assert "topsecretvalue123" not in result.stderr and result.stderr.endswith("[redacted]")
+
+
+def test_a_short_turn_timeout_is_honoured(monkeypatch, tmp_path):
+    from frameforge import director
+
+    monkeypatch.setenv("FRAMEFORGE_DIRECTOR_CMD", "sleep 30")
+    start = time.monotonic()
+    result = director.run_turn("hi", system_prompt="", session_id=None, cwd=tmp_path, timeout_seconds=1)
+    assert time.monotonic() - start < 10 and not result.ok
+
+
+def test_the_state_folder_is_kept_from_the_director(tmp_path, monkeypatch):
+    from frameforge import director
+
+    monkeypatch.delenv("FRAMEFORGE_DIRECTOR_CMD", raising=False)
+    env = director.director_env({"FRAMEFORGE_STATE_DIR": str(tmp_path), "PATH": "/bin"})
+    assert "FRAMEFORGE_STATE_DIR" not in env
+    cmd = director.build_command("rules", None, tmp_path)
+    deny = cmd[cmd.index("--disallowedTools") + 1:]
+    assert f"Read(/{tmp_path.resolve()}/**)" in deny and f"Edit(/{tmp_path.resolve()}/**)" in deny

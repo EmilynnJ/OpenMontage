@@ -32,3 +32,15 @@ def test_a_missing_photo_is_reported_not_skipped_silently(tmp_path):
         "metadata": {"shots": [{"scene_id": "s01", "source_photo": "assets/images/product/gone.png"}]}}}}))
     index = build_project(project)
     assert index["sheets"] == [] and "source photo not found" in index["problems"][0]
+
+
+def test_an_asset_id_that_is_a_path_is_refused(tmp_path):
+    project = tmp_path / "p"
+    make_photo(project / "assets/images/product/vial.png", size=(1080, 1920))
+    make_video(project / "assets/video/s01.mp4", 2, audio=False)
+    (project / "checkpoint_assets.json").write_text(json.dumps({"artifacts": {"asset_manifest": {"assets": [
+        {"id": "../../product_sheet", "type": "video", "path": "assets/video/s01.mp4"}],
+        "metadata": {"source_photos": {"../../product_sheet": "assets/images/product/vial.png"}}}}}))
+    index = build_project(project)
+    assert index["sheets"] == [] and "invalid asset id" in index["problems"][0]
+    assert not (project / "product_sheet.png").exists()

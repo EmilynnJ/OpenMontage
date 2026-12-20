@@ -73,6 +73,7 @@ def test_http_app_requires_the_token(service):
     client = TestClient(create_app(service, token))
     assert client.get("/health").status_code == 200
     assert client.get("/projects/ad-web").status_code == 401
+    assert client.post("/projects", json=_body()).status_code == 401
     created = client.post("/projects", json=_body(), headers={"Authorization": f"Bearer {token}"})
     assert created.status_code == 200
     assert created.json()["pending"]["stage"] == "proposal"

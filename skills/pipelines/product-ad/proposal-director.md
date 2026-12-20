@@ -46,40 +46,62 @@ do not plan text-to-video product shots as a substitute.
 Read `skills/meta/animation-runtime-selector.md`, `skills/core/hyperframes.md`
 and `AGENT_GUIDE.md` → "Present Both Composition Runtimes (HARD RULE)".
 
+This pipeline has one hard requirement that decides the runtime: the owner's
+words are drawn as **word-level** captions, and today only Remotion draws
+them (`CaptionOverlay`; HyperFrames has no word-level caption burn, see
+`tools/video/remotion_caption_burn.py`). So HyperFrames is a **deferred**
+runtime for `product-ad`: you still present both, but only Remotion can be
+chosen.
+
 **Present both runtimes, don't silently default:**
 
-1. Query `video_compose.get_info()["render_engines"]`.
-2. Present both to the owner:
+1. Query `video_compose.get_info()["render_engines"]` and note which runtimes
+   are available on this worker.
+2. Present both to the owner in the proposal summary:
    - **Remotion** — `CinematicRenderer` plays the clips and draws TikTok-style
      word-level captions with `CaptionOverlay`. Tradeoff: needs Node and a
-     headless browser on the worker.
-   - **HyperFrames** — strong for kinetic HTML typography. Tradeoff: word-level
-     caption burn is Remotion-only today (see `tools/video/remotion_caption_burn.py`),
-     and this pipeline requires word-level captions.
-3. Recommend `remotion` for this pipeline because of the word-level caption
-   requirement, unless the owner gives a reason to pick hyperframes and
-   accepts sentence-level captions in writing.
-4. Do not write `render_runtime` into `production_plan` until the owner approves.
+     headless browser on the worker. This is the runtime this ad will use.
+   - **HyperFrames** — strong for kinetic HTML typography. Not available for
+     this pipeline: it cannot draw word-level captions yet, so choosing it
+     would break the caption requirement. Say so in one line; it is not an
+     option the owner can approve here.
+3. If Remotion is **not** available on this worker, do not fall back to
+   HyperFrames or FFmpeg. Write the stage `awaiting_human` with the blocker in
+   `metadata.question` ("Remotion is not installed on the worker") and end
+   your turn.
+4. Write `production_plan.render_runtime: "remotion"` in the proposal you
+   submit. The proposal must be schema-valid at the gate, and the owner's
+   approval of the proposal is their approval of the runtime; nothing renders
+   before that approval.
 5. Log a `render_runtime_selection` decision listing **both** runtimes in
-   `options_considered` (plus `ffmpeg` if it is realistic).
+   `options_considered` (plus `ffmpeg`), with HyperFrames and FFmpeg marked
+   rejected and the reason ("no word-level captions"), and the availability
+   you found in step 1.
 
 ## Step 4: Write the proposal
 
-`proposal_packet` must contain:
+`proposal_packet` must contain every field its schema requires. Check this
+list before you write the checkpoint:
 
-- `concept_options`: 2–3 ways to order the beats (for example: mood-first
-  reveal, ritual how-to, three-product lineup). Each uses only the owner's
-  photos and lines.
+- `version: "1.0"`.
+- `concept_options`: **at least 3** ways to order the beats (for example:
+  mood-first reveal, ritual how-to, three-product lineup). Each uses only the
+  owner's photos and lines.
 - `selected_concept`: your recommendation with one reason.
-- `production_plan`: `pipeline: product-ad`, `playbook`, `stages`,
-  `renderer_family: cinematic-trailer` (the family that `video_compose`
-  routes to `CinematicRenderer`, the composition that draws word-level
-  captions; `product-reveal` routes to `Explainer` and must not be used here),
-  `render_runtime` (after approval),
-  `delivery_promise` with `motion_required: true`.
-- `cost_estimate`: one line item per clip (provider × seconds), plus music and
-  voice if used; `budget_cap_usd` from the run's configured cap;
-  `budget_verdict`.
+- `production_plan`:
+  - `pipeline: product-ad`, `playbook`, `stages`
+  - `renderer_family: cinematic-trailer` (the family that `video_compose`
+    routes to `CinematicRenderer`, the composition that draws word-level
+    captions; `product-reveal` routes to `Explainer` and must not be used)
+  - `render_runtime: "remotion"`
+  - `composition_mode: "templated"` (stock clip cuts; the edit stage carries
+    it forward unchanged)
+  - `delivery_promise` with all four required fields: `promise_type:
+    "motion_led"`, `motion_required: true`, `tone_mode` (for example
+    `"moody product ritual"`), `quality_floor: "presentable"`
+- `cost_estimate`: `total_estimated_usd`, `line_items` (one per clip,
+  provider × seconds, plus music and voice if used), `budget_cap_usd` from the
+  run's configured cap, and `budget_verdict`.
 - `approval: {status: "pending"}` until the owner answers.
 - `metadata`:
   - `product_sheet_read: true`
@@ -88,12 +110,17 @@ and `AGENT_GUIDE.md` → "Present Both Composition Runtimes (HARD RULE)".
   - `target_duration_seconds: 62`
   - `media_profile: "tiktok"`
   - `shot_count` and which photo each shot uses
+  - `narration_enabled`: `false` unless the owner's brief asks for a voice
+    reading their lines (the script and asset stages follow this flag)
+
+Validate the artifact against `schemas/artifacts/proposal_packet.schema.json`
+before writing the checkpoint; fix any error rather than submitting it.
 
 ## Step 5: Gate
 
 Write the checkpoint `awaiting_human`. In your summary to the owner give: the
-recommended concept, the photo-per-shot list, both runtimes with your
-recommendation, the cost estimate against the cap, and anything you could not
+recommended concept, the photo-per-shot list, both runtimes and why Remotion is
+the one used, the cost estimate against the cap, and anything you could not
 confirm. End your turn.
 
 ## Common Pitfalls

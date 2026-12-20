@@ -17,11 +17,19 @@ one prepared product photo and one motion-only prompt.
 
 ## Process
 
-1. Make one `scenes[]` entry per shot with `type: "generated"`,
-   `start_seconds`, `end_seconds`, `description` (what the viewer sees, for
-   the owner — never sent to a model), `movement`, `transition_in/out`.
-   Shot holds sum to 62 seconds. Most providers make 5–10 s clips; plan shots
-   of 4–8 s and let edit trim them.
+1. Write `scene_plan` with `version: "1.0"` and one `scenes[]` entry per
+   shot. Each scene needs the schema's required fields: `id` (`"s01"`,
+   `"s02"`, … in order; this is the `scene_id` used everywhere below),
+   `type: "generated"`, `description` (what the viewer sees, for the owner —
+   never sent to a model), `start_seconds`, `end_seconds`; then `movement`
+   and `transition_in/out`.
+   - The scenes cover 0 to 62 s with no gaps and no overlaps: the first starts
+     at 0, each next one starts exactly where the one before it ends, and the
+     last ends at 62.
+   - Keep the script's beat times: a scene boundary may sit inside a beat,
+     but a beat's line must be on screen for its whole hold.
+   - Most providers make 5–10 s clips; plan shots of 4–8 s and let edit trim
+     them.
 2. In `metadata.shots`, add one entry per scene:
 
    ```json

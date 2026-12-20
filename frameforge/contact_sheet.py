@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,9 @@ from frameforge.checks import probe
 PANEL_HEIGHT = 640
 GAP = 16
 BACKGROUND = (14, 13, 12)
+
+
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -126,6 +130,11 @@ def build_project(project_dir: Path) -> dict[str, Any]:
     review_dir = project_dir / "artifacts" / "asset_review"
     entries, problems = [], []
     for clip in _clips(project_dir):
+        asset_id = str(clip["asset_id"] or "")
+        if not SAFE_ID.match(asset_id):
+            # The id becomes a file name: never let it climb out of asset_review/.
+            problems.append(f"{asset_id!r}: invalid asset id")
+            continue
         photo = _resolve(project_dir, clip["photo"])
         clip_path = _resolve(project_dir, clip["clip"])
         if not photo or not photo.exists():
@@ -134,7 +143,7 @@ def build_project(project_dir: Path) -> dict[str, Any]:
         if not clip_path or not clip_path.exists():
             problems.append(f"{clip['asset_id']}: clip not found ({clip['clip']})")
             continue
-        sheet = review_dir / f"{clip['asset_id']}.png"
+        sheet = review_dir / f"{asset_id}.png"
         details = build_sheet(photo, clip_path, sheet)
         entries.append(
             {
