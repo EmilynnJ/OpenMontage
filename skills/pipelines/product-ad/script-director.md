@@ -34,8 +34,11 @@ Second stage of `product-ad`. You lay the owner's typed lines onto a
 4. Narration follows the approved proposal's `metadata.narration_enabled`.
    Copy it to `metadata.narration_enabled` in the script. When it is `true`,
    each section's narration is the same owner line as its on-screen text,
-   word for word. When it is `false` or missing, write no narration: music and
-   captions carry the ad, and the asset stage makes no voice track.
+   word for word, and the script also gets the schema's `voice_performance`
+   block (pace, pauses, emphasis, provider notes) and a `delivery_cues` entry
+   on each section, so the voice stage has its direction. When it is `false`
+   or missing, write no narration: music and captions carry the ad, and the
+   asset stage makes no voice track.
 5. Set `metadata.on_screen_text_verbatim: true` only after you have compared
    every section to the file and they match exactly. Put the comparison in
    `metadata.verbatim_check` as a list of `{line_number, text, matches}`.

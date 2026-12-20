@@ -41,7 +41,8 @@ def write(stage, status, approved=False, artifacts=None):
             "human_approved": approved, "artifacts": artifacts or {}}
     if stage == "compose" and os.environ.get("FAKE_RENDER"):
         data["artifacts"] = {"render_report": {"version": "1.0", "outputs": [
-            {"path": os.environ["FAKE_RENDER"], "format": "mp4", "resolution": "1080x1920", "duration_seconds": 62}]}}
+            {"path": os.environ["FAKE_RENDER"], "format": "mp4", "resolution": "1080x1920", "duration_seconds": 62}]},
+            "final_review": {"version": "1.0", "status": "pass"}}
     (project / f"checkpoint_{stage}.json").write_text(json.dumps(data))
 
 
@@ -80,7 +81,8 @@ for stage in STAGES:
     write(stage, "completed")
 
 if mode == "spend":
-    (project / "cost_log.json").write_text(json.dumps({"budget_total_usd": 2.0, "budget_spent_usd": 2.0, "entries": []}))
+    cap = float(os.environ.get("FAKE_CAP", "2.0"))  # spend exactly the cap the test configured
+    (project / "cost_log.json").write_text(json.dumps({"budget_total_usd": cap, "budget_spent_usd": cap, "entries": []}))
 
 cost = float("nan") if mode == "badcost" else 0.05
 print(json.dumps({"session_id": "fake-session", "result": "turn done, key=fake-secret-SHOULDNOTLEAK123", "total_cost_usd": cost}))

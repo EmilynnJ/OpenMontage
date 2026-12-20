@@ -179,12 +179,24 @@ class Runner:
     ) -> dict[str, Any]:
         from lib.checkpoint import init_project
 
-        if self.load_state():
-            raise RuntimeError(f"project {self.project_id} already exists; use resume")
         budget_usd = _positive_money(budget_usd, "budget")
         if director_budget_usd is not None:
             director_budget_usd = _positive_money(director_budget_usd, "director budget")
         self._gated_stages(pipeline)  # an unknown pipeline fails here, before anything is written
+        with self.lock():
+            # Under the project lock, so two starts for one id cannot both pass this check.
+            if self.load_state() or self.project_dir.exists():
+                raise RuntimeError(f"project {self.project_id} already exists; use resume")
+            return self._start_locked(
+                title=title, brief=brief, product_sheet=product_sheet, on_screen_text=on_screen_text,
+                photos=photos, budget_usd=budget_usd, pipeline=pipeline, style=style,
+                director_budget_usd=director_budget_usd, init_project=init_project,
+            )
+
+    def _start_locked(
+        self, *, title, brief, product_sheet, on_screen_text, photos, budget_usd, pipeline, style,
+        director_budget_usd, init_project,
+    ) -> dict[str, Any]:
         init_project(
             self.project_id, title=title, pipeline_type=pipeline,
             pipeline_dir=self.projects_dir, style_playbook=style,
@@ -410,8 +422,10 @@ class Runner:
             pending["review_index"] = str(self.project_dir / "artifacts/asset_review/index.json")
         if stage == "publish":
             pending["publish_check"] = check_publish(self.project_dir).to_dict()
-        with open(self.root / "pending.json", "w", encoding="utf-8") as f:
+        tmp = self.root / "pending.json.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(pending, f, indent=2)
+        os.replace(tmp, self.root / "pending.json")  # readers never see a half-written file
         return pending
 
     def _clear_pending(self) -> None:
@@ -434,10 +448,14 @@ class Runner:
             should_stop=self.stop_requested,
             state_dir=self.state_dir,
         )
-        if not result.ok and state.get("session_id") and not result.stopped:
+        if not result.ok and state.get("session_id") and not result.stopped and not result.timed_out and result.cost_valid:
             # A lost or expired session: start a fresh one that resumes from checkpoints.
-            self.event("session_retry", turn=state["turns"], exit_code=result.exit_code)
+            # Never after a timeout (that would double the turn's time limit) and keep
+            # the failed attempt's cost.
+            self.event("session_retry", turn=state["turns"], exit_code=result.exit_code, cost_usd=result.cost_usd)
             state["session_id"] = None
+            state["director_cost_usd"] = round(float(state.get("director_cost_usd", 0)) + result.cost_usd, 4)
+            self.save_state(state)
             result = run_turn(
                 prompt, system_prompt=self._system_prompt(state), session_id=None,
                 cwd=self.repo_root, timeout_seconds=timeout, should_stop=self.stop_requested,
@@ -469,15 +487,27 @@ class Runner:
         self.event("status", status=status, **detail)
         return state
 
-    def run(self, *, wait: bool = False, poll_seconds: float = 5.0) -> dict[str, Any]:
+    def run(
+        self, *, wait: bool = False, poll_seconds: float = 5.0, requested_at: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Run until a gate, a stop or the end.
+
+        ``requested_at``: when the caller asked for this run (defaults to now).
+        A Stop written after that moment is kept, even if it lands before the
+        lock is taken.
+        """
         state = self.load_state()
         if not state:
             raise RuntimeError(f"project {self.project_id} has not been started")
+        called_at = requested_at if requested_at is not None else time.time()
         with self.lock():
             # Clear an old Stop only once this process owns the run, so a second
-            # resume that loses the lock can never erase a Stop meant for the live run.
+            # resume that loses the lock can never erase a Stop meant for the live run,
+            # and only a Stop from before this call: one pressed while this run was
+            # starting up still stops it.
             with contextlib.suppress(FileNotFoundError):
-                self.stop_path.unlink()
+                if self.stop_path.stat().st_mtime < called_at - 0.001:
+                    self.stop_path.unlink()
             state = self.load_state()
             state["status"] = "running"
             state.pop("detail", None)

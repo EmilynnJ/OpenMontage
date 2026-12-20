@@ -23,15 +23,20 @@ it), and build the side-by-side review sheet the owner approves.
 For each entry in `scene_plan.metadata.shots`:
 
 ```python
-video_selector.execute({
+payload = {
     "operation": "image_to_video",
     "reference_image_path": "<project>/" + shot["source_photo"],
-    "last_image_path": "<project>/" + shot["source_photo"],   # only if pin_last_frame and the provider supports it
     "prompt": shot["motion_prompt"],                           # motion only, copied unchanged
     "duration_seconds": shot["clip_seconds"],
     "aspect_ratio": "9:16",
     "output_path": "<project>/assets/video/<scene_id>.mp4",
-})
+}
+# Pin the last frame only when the shot asks for it AND the provider chosen in
+# the proposal lists last-frame support (production_plan.provider_rankings /
+# video_selector's capability info). Never send it to a provider that lacks it.
+if shot.get("pin_last_frame") and provider_supports_last_frame:
+    payload["last_image_path"] = "<project>/" + shot["source_photo"]
+video_selector.execute(payload)
 ```
 
 - Copy `motion_prompt` exactly. Do not append product words, style words or
@@ -87,8 +92,10 @@ clip where, in any frame:
 
 - the wax finish, color or drips changed,
 - the contents changed (herbs, powder) or new items appeared (beads, layers),
-- the bottle or vial shape, cap or label changed,
-- any letters or text appeared in the frame.
+- the bottle or vial shape or cap changed, or the product's own label moved,
+  warped, changed or vanished,
+- any **new** letters, words or logos appeared (the label already printed on
+  the product in the photo is expected and is not a reason to reject).
 
 Write a verdict for **every** video asset to `metadata.product_match` as
 `{asset_id: {"matches_photo": true|false, "notes": "..."}}`. Use JSON

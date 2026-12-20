@@ -15,6 +15,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -73,13 +74,22 @@ def _clips(project_dir: Path) -> list[dict[str, Any]]:
     return clips
 
 
-def _resolve(project_dir: Path, value: str | None) -> Path | None:
-    if not value:
+def _resolve(project_dir: Path, value: Any) -> Path | None:
+    """A path inside the project, or None. Never falls back to the working directory."""
+    if not isinstance(value, str) or not value:
         return None
+    base = project_dir.resolve()
     p = Path(value)
-    if p.is_absolute():
-        return p
-    return project_dir / p if (project_dir / p).exists() else Path.cwd() / p
+    resolved = (p if p.is_absolute() else base / p).resolve()
+    return resolved if base in resolved.parents else None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _extract_frame(clip: Path, seconds: Optional[float], out: Path) -> None:
@@ -138,19 +148,27 @@ def build_project(project_dir: Path) -> dict[str, Any]:
         photo = _resolve(project_dir, clip["photo"])
         clip_path = _resolve(project_dir, clip["clip"])
         if not photo or not photo.exists():
-            problems.append(f"{clip['asset_id']}: source photo not found ({clip['photo']})")
+            problems.append(f"{asset_id}: source photo not found in the project ({clip['photo']})")
             continue
         if not clip_path or not clip_path.exists():
-            problems.append(f"{clip['asset_id']}: clip not found ({clip['clip']})")
+            problems.append(f"{asset_id}: clip not found in the project ({clip['clip']})")
             continue
         sheet = review_dir / f"{asset_id}.png"
-        details = build_sheet(photo, clip_path, sheet)
+        try:
+            details = build_sheet(photo, clip_path, sheet)
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            # One broken clip must not stop the review of the others.
+            problems.append(f"{asset_id}: could not build the sheet ({exc})")
+            continue
+        base = project_dir.resolve()
         entries.append(
             {
-                "asset_id": clip["asset_id"],
+                "asset_id": asset_id,
                 "scene_id": clip["scene_id"],
-                "clip": str(clip_path),
-                "source_photo": str(photo),
+                "clip": clip_path.relative_to(base).as_posix(),
+                "clip_sha256": _sha256(clip_path),
+                "source_photo": photo.relative_to(base).as_posix(),
+                "source_photo_sha256": _sha256(photo),
                 "sheet": str(sheet.relative_to(project_dir)),
                 "layout": ["source_photo", "clip_first", "clip_middle", "clip_last"],
                 "question": "Does the product in this clip match its photo?",

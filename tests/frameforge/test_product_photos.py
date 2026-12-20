@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 from PIL import Image
@@ -21,7 +22,9 @@ def test_photos_are_fitted_onto_a_clean_vertical_canvas(tmp_path):
             assert img.size == (1080, 1920)
             assert img.getpixel((2, 2)) == (0, 0, 0)  # clean background
             assert img.getpixel((540, 960)) != (0, 0, 0)  # product in the middle
-        assert len(photo["original_sha256"]) == 64
+        original = project / photo["original"]
+        assert photo["original_sha256"] == hashlib.sha256(original.read_bytes()).hexdigest()
+        assert photo["prepared_sha256"] == hashlib.sha256((project / photo["prepared"]).read_bytes()).hexdigest()
     saved = json.loads((project / "assets/images/product/photos.json").read_text())
     assert saved["photos"] == manifest["photos"]
 

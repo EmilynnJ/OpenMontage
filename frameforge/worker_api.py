@@ -30,12 +30,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hmac
+import json
 import math
 import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -55,6 +58,10 @@ MAX_PHOTO_BYTES = 15 * 1024 * 1024
 MAX_PHOTOS = 20
 SERVABLE_PREFIXES = ("artifacts/asset_review/", "renders/")
 MIN_TOKEN_LENGTH = 32
+# Base64 is 4/3 the size of the bytes; anything longer than this is over the
+# per-photo limit before it is decoded.
+MAX_PHOTO_B64_CHARS = (MAX_PHOTO_BYTES * 4) // 3 + 8
+MAX_BODY_BYTES = MAX_PHOTOS * MAX_PHOTO_B64_CHARS + 1024 * 1024
 
 
 class ServiceError(Exception):
@@ -85,13 +92,23 @@ class WorkerService:
 
     # ---- actions ----
 
-    def create_project(self, body: dict[str, Any]) -> dict[str, Any]:
-        runner = self._runner(str(body.get("project_id", "")))
+    def create_project(self, body: Any) -> dict[str, Any]:
+        if not isinstance(body, dict):
+            raise ServiceError(400, "send a JSON object")
+        if not isinstance(body.get("project_id"), str):
+            raise ServiceError(400, "project_id is required")
+        runner = self._runner(body["project_id"])
         if runner.load_state():
             raise ServiceError(409, "project already exists")
         for field in ("title", "product_sheet", "on_screen_text"):
-            if not str(body.get(field, "")).strip():
+            if not isinstance(body.get(field), str) or not body[field].strip():
                 raise ServiceError(400, f"{field} is required")
+        for field in ("brief", "style"):
+            if body.get(field) is not None and not isinstance(body[field], str):
+                raise ServiceError(400, f"{field} must be text")
+        if body.get("pipeline") not in (None, "", PIPELINE):
+            # This service runs the product-ad pipeline and its gates only.
+            raise ServiceError(400, f"pipeline must be {PIPELINE}")
         try:
             budget = float(body.get("budget_usd", 0))
         except (TypeError, ValueError):
@@ -99,19 +116,31 @@ class WorkerService:
         if not math.isfinite(budget) or not 0 < budget <= 100:
             raise ServiceError(400, "budget_usd must be above 0 and at most 100")
         photos = body.get("photos") or []
-        if not photos or len(photos) > MAX_PHOTOS:
+        if not isinstance(photos, list) or not photos or len(photos) > MAX_PHOTOS:
             raise ServiceError(400, f"send between 1 and {MAX_PHOTOS} photos")
+        names: set[str] = set()
+        for i, photo in enumerate(photos):
+            if not isinstance(photo, dict) or not isinstance(photo.get("base64"), str):
+                raise ServiceError(400, f"photo {i + 1} must be an object with name and base64")
+            if photo.get("name") is not None and not isinstance(photo["name"], str):
+                raise ServiceError(400, f"photo {i + 1} name must be text")
+            name = Path(photo.get("name") or f"photo-{i}.jpg").name
+            if name.lower() in names:
+                raise ServiceError(400, f"two photos are named {name}; give each photo its own name")
+            names.add(name.lower())
+            if len(photo["base64"]) > MAX_PHOTO_B64_CHARS:
+                raise ServiceError(400, f"photo {name} is larger than 15 MB")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             photo_dir = tmp_path / "photos"
             photo_dir.mkdir()
             for i, photo in enumerate(photos):
-                name = Path(str(photo.get("name", f"photo-{i}.jpg"))).name
+                name = Path(photo.get("name") or f"photo-{i}.jpg").name
                 if Path(name).suffix.lower() not in PHOTO_EXTENSIONS:
                     raise ServiceError(400, f"unsupported photo type: {name}")
                 try:
-                    data = base64.b64decode(str(photo.get("base64", "")), validate=True)
+                    data = base64.b64decode(photo["base64"], validate=True)
                 except (binascii.Error, ValueError):
                     raise ServiceError(400, f"photo {name} is not valid base64") from None
                 if not data or len(data) > MAX_PHOTO_BYTES:
@@ -121,6 +150,8 @@ class WorkerService:
                 try:
                     with Image.open(photo_dir / name) as img:
                         img.verify()
+                    with Image.open(photo_dir / name) as img:
+                        img.load()  # verify() does not decode the pixels; load() does
                 except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
                     raise ServiceError(400, f"photo {name} is not a readable image") from None
             sheet = tmp_path / "product_sheet.md"
@@ -135,7 +166,7 @@ class WorkerService:
                     on_screen_text=text,
                     photos=photo_dir,
                     budget_usd=budget,
-                    pipeline=str(body.get("pipeline") or PIPELINE),
+                    pipeline=PIPELINE,
                     style=body.get("style") or "apothecary-noir",
                 )
             except (ValueError, RuntimeError) as exc:
@@ -150,11 +181,29 @@ class WorkerService:
             if thread and thread.is_alive():
                 return {"started": False, "reason": "already running"}
 
+            requested_at = time.time()
+
             def target() -> None:
-                try:
-                    runner.run(wait=False)
-                except RuntimeError as exc:
-                    runner.event("run_error", error=str(exc))
+                nonlocal requested_at
+                # Re-run while an approval for the waiting stage is in the inbox, so
+                # one that arrives while the last run is unwinding is not stranded.
+                for _ in range(10):
+                    try:
+                        # A Stop pressed after this request (even before the run starts) still counts.
+                        state = runner.run(wait=False, requested_at=requested_at)
+                    except RuntimeError as exc:
+                        if "already running" in str(exc):
+                            runner.event("run_skipped", reason="already running")
+                            return
+                        self._record_run_error(runner, exc)
+                        return
+                    except Exception as exc:  # noqa: BLE001 - every failure must leave a visible state
+                        self._record_run_error(runner, exc)
+                        return
+                    requested_at = time.time()
+                    waiting = state.get("waiting_for") if state.get("status") == "awaiting_approval" else None
+                    if not waiting or not any(a.stage == waiting for a in runner.queue.pending()):
+                        return
 
             if not self.background:
                 target()
@@ -184,6 +233,19 @@ class WorkerService:
             raise ServiceError(400, str(exc)) from None
         self.run_project(project_id)
         return {"approval_id": approval.approval_id, "stage": stage, "decision": decision}
+
+    @staticmethod
+    def _record_run_error(runner: Runner, exc: Exception) -> None:
+        from frameforge.director import redact
+
+        message = redact(f"{type(exc).__name__}: {exc}")
+        runner.event("run_error", error=message)
+        with contextlib.suppress(Exception):
+            state = runner.load_state()
+            if state and state.get("status") in ("running", "ready"):
+                state["status"] = "run_error"
+                state["detail"] = {"error": message}
+                runner.save_state(state)
 
     def stop_project(self, project_id: str) -> dict[str, Any]:
         self._existing(project_id).request_stop()
@@ -234,7 +296,9 @@ def create_app(service: Optional[WorkerService] = None, token: Optional[str] = N
         # A served worker never falls back to a secret file in the state folder.
         raise RuntimeError(f"{SECRET_ENV} must be set for the worker")
     service = service or WorkerService()
-    token = token or _token()
+    token = token if token is not None else _token()
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"the worker token must be at least {MIN_TOKEN_LENGTH} characters")
     app = FastAPI(title="FrameForge worker", docs_url=None, redoc_url=None, openapi_url=None)
 
     def require_token(authorization: Optional[str] = Header(default=None)) -> None:
@@ -251,7 +315,17 @@ def create_app(service: Optional[WorkerService] = None, token: Optional[str] = N
 
     @app.post("/projects", dependencies=[Depends(require_token)])
     async def create(request: Request):
-        return service.create_project(await request.json())
+        length = request.headers.get("content-length")
+        if length is None or not length.isdigit() or int(length) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="send the request with a Content-Length under the upload limit")
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="request too large")
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="send a JSON object") from None
+        return service.create_project(data)
 
     @app.get("/projects/{project_id}", dependencies=[Depends(require_token)])
     def status(project_id: str):

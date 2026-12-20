@@ -39,9 +39,13 @@ The runner's `start` command copies all of these in for you.
   time as word-level captions (`CinematicRenderer` + `CaptionOverlay`).
 - The render must be 1080x1920 and at least 62 seconds.
   `python -m frameforge.checks publish projects/<id>` blocks publishing when
-  it is shorter, when a clip did not match its photo, or when a caption is not
-  one of your typed lines. The runner runs this check itself before it passes
-  your publish approval to the director.
+  it is shorter, silent or outside the project folder, when a clip has no
+  "matches its photo" verdict, when the compose self-review did not pass, or
+  when the caption data is not exactly your typed lines. It checks the caption
+  words the render is built from, not the pixels of the finished video (there
+  is no text reader on the worker), so the final look at the video before you
+  post is still yours. The runner runs this check itself before it passes your
+  publish approval to the director.
 
 ## Running a production unattended
 
@@ -87,9 +91,9 @@ the approval `inbox/` and the signed `ledger.jsonl`.
 |---|---|
 | Gates | Approvals are signed (HMAC-SHA256) with `FRAMEFORGE_APPROVAL_SECRET`, which the director never sees, and name the checkpoint revision they approve. Each approval id is used once; a copied or replayed file is rejected. A gated stage marked completed stops the run with `gate_violation` unless the last decision in the ledger for that stage approves exactly the revision on disk. A stage whose gate policy cannot be read counts as gated, and an unknown pipeline is refused at `start`. |
 | Budget | `--budget` caps provider spend (clips, music, voice) and is stored in the runner's state. Spend at the cap stops the run (`budget_reached`); a `cost_log.json` whose total was raised above the cap stops it (`budget_tampered`); a cost log or a turn cost that cannot be read stops it (`budget_unreadable`). The AI director's own model usage is added up in `director_cost_usd`; `--director-budget` caps it separately (`director_budget_reached`), because a Claude plan may already cover that usage. |
-| Publish | A publish approval is refused unless the publish check passes. |
+| Publish | A publish approval is refused unless the publish check passes (62 s video stream, 1080x1920, audible audio, a verdict of `true` for every clip, a passing final review, captions equal to your lines). |
 | Stop | `stop` ends the running director turn (the whole process group) and the loop. |
-| Secrets | The director's environment drops the runner and web-shell secrets. Set `FRAMEFORGE_PROVIDER_KEYS=FAL_KEY,ELEVENLABS_API_KEY` to pass only the keys this project uses. Turn logs and events are redacted. Do not keep a `.env` file with keys on the worker: OpenMontage loads `.env` itself, which would bypass this filter. |
+| Secrets | The director's environment drops the runner and web-shell secrets, and passes a secret-looking variable (a name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or PRIVATE) only when it is listed in `FRAMEFORGE_PROVIDER_KEYS`, for example `FRAMEFORGE_PROVIDER_KEYS=FAL_KEY,ELEVENLABS_API_KEY`, plus the director's own sign-in. `FRAMEFORGE_PROVIDER_KEYS=*` passes them all (local use only). Turn logs and events are redacted. Do not keep a `.env` file with keys on the worker: OpenMontage loads `.env` itself, which would bypass this filter. |
 | One run at a time | A file lock per project. |
 | Project ids | Letters, digits, `-` and `_` only, so an id can never point outside the state or projects folder. |
 
@@ -119,16 +123,22 @@ director that is trying to get around them.
 ## The worker API (for the web app)
 
 ```bash
-FRAMEFORGE_WORKER_TOKEN=<random, 32+ chars> FRAMEFORGE_APPROVAL_SECRET=<random> \
-    uvicorn frameforge.worker_api:app --host 0.0.0.0 --port 8787
+export FRAMEFORGE_WORKER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+export FRAMEFORGE_APPROVAL_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+uvicorn frameforge.worker_api:app --host 0.0.0.0 --port 8787
 ```
 
-Every call needs `Authorization: Bearer <FRAMEFORGE_WORKER_TOKEN>`. Only the
-web app's server should hold that token; the browser never should.
+Keep both values in the worker's secret settings, not in a file in the repo.
+The command-line `approve` command must run with the same
+`FRAMEFORGE_APPROVAL_SECRET` as the worker, or its approvals are rejected.
+
+Every project call needs `Authorization: Bearer <FRAMEFORGE_WORKER_TOKEN>`;
+only `GET /health` is open. Only the web app's server should hold that token;
+the browser never should.
 
 | Call | Body | Does |
 |---|---|---|
-| `POST /projects` | `project_id, title, brief, product_sheet, on_screen_text, budget_usd, photos: [{name, base64}]` | Creates the project and runs it to the first gate |
+| `POST /projects` | `project_id, title, brief, product_sheet, on_screen_text, budget_usd, photos: [{name, base64}]` | Creates the project and starts the run in the background; it returns before the first gate exists, so poll `GET /projects/{id}` until `pending` appears. Only the product-ad pipeline is accepted; photo names must be unique. |
 | `GET /projects/{id}` | — | State, pending approval, stage list, provider spend |
 | `POST /projects/{id}/approvals` | `stage, decision (approve/revise/reject), notes, revision` (the `revision` from the pending approval; defaults to the version waiting now) | Signs the approval and resumes the run |
 | `POST /projects/{id}/stop` | — | Stop button |

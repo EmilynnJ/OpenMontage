@@ -41,6 +41,14 @@ Pass `proposal_packet` to `video_compose.execute()` so its
 ## Process
 
 1. Render to `projects/<id>/renders/final.mp4` with the tiktok profile.
+   Wire the audio into the render props the same way as captions:
+   - `music`: `{"src": <path of the asset_manifest music track>, "volume":
+     <playbook level, about 0.3 without narration, 0.12 under it>}`.
+   - `soundtrack`: only when the script's `metadata.narration_enabled` is
+     true: mix the narration tracks in order with `audio_mixer` into
+     `assets/audio/narration_mix.wav` and pass `{"src": <that path>}`.
+   Resolve each path from the asset ids in `edit_decisions.audio` (or the
+   manifest) and confirm the files exist before rendering.
 2. Never let a clip or image add text. The only words on screen are the
    caption words from `edit_decisions.metadata.captions`.
 3. Mix music under any narration; keep music around the playbook's level.

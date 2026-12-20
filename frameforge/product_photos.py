@@ -126,7 +126,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         manifest = prepare_project(args.project_dir, background=args.background)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        # OSError covers unreadable or damaged images (PIL's UnidentifiedImageError
+        # is one); ValueError covers a --background colour PIL cannot read.
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for photo in manifest["photos"]:

@@ -56,6 +56,9 @@ one prepared product photo and one motion-only prompt.
      prompt word appears there, remove it.
 4. `caption_safe_zone` says where captions can sit without covering the
    product label (`top`, `bottom` or `center`). Look at the photo to decide.
+   Captions render in the bottom band, so prefer photos and camera moves that
+   keep the label out of the bottom quarter, and mark any scene where they
+   cannot.
 5. Use every photo at least once if there is time, and do not repeat the same
    photo in two adjacent shots.
 

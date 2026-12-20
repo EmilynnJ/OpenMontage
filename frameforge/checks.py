@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from frameforge import TARGET_HEIGHT, TARGET_SECONDS, TARGET_WIDTH
 
@@ -47,12 +48,35 @@ def probe(path: Path) -> dict[str, Any]:
     audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
     # The picture is what must run 62 s: a long audio track must not hide a short video.
     duration = float((video or {}).get("duration") or data.get("format", {}).get("duration") or 0)
-    return {
+    info = {
         "duration_seconds": round(duration, 3),
         "width": int(video["width"]) if video else 0,
         "height": int(video["height"]) if video else 0,
         "has_audio": audio is not None,
     }
+    if audio is not None:
+        info["max_volume_db"] = max_volume_db(path)
+    return info
+
+
+SILENCE_DB = -50.0  # a track that never gets louder than this is silent
+
+
+def max_volume_db(path: Path) -> Optional[float]:
+    """Peak level of the first audio track in dBFS (ffmpeg volumedetect); None if unknown."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    proc = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0", "-af", "volumedetect",
+         "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    match = re.search(r"max_volume:\s*(-?inf|-?[0-9.]+) dB", proc.stderr)
+    if not match:
+        return None
+    value = match.group(1)
+    return float("-inf") if "inf" in value else float(value)
 
 
 def check_render(
@@ -79,6 +103,8 @@ def check_render(
         problems.append(f"wrong size: {info['width']}x{info['height']}, needs {width}x{height}")
     if require_audio and not info["has_audio"]:
         problems.append("no audio track")
+    elif require_audio and info.get("max_volume_db") is not None and info["max_volume_db"] < SILENCE_DB:
+        problems.append(f"audio is silent (peak {info['max_volume_db']} dB)")
     return CheckResult(not problems, problems, info)
 
 
@@ -161,12 +187,18 @@ def check_publish(project_dir: Path, *, probe_fn=probe) -> CheckResult:
     first = _dict(outputs[0]) if isinstance(outputs, list) and outputs else {}
     if not isinstance(first.get("path"), str) or not first["path"]:
         return CheckResult(False, ["no render_report outputs; compose has not finished"])
-    render_path = Path(first["path"])
-    if not render_path.is_absolute():
-        candidate = project_dir / render_path
-        render_path = candidate if candidate.exists() else Path.cwd() / render_path
+    base = project_dir.resolve()
+    raw = Path(first["path"])
+    render_path = (raw if raw.is_absolute() else base / raw).resolve()
+    if base not in render_path.parents:
+        # The final render must be this project's own file, not any video on disk.
+        return CheckResult(False, [f"render is outside the project folder: {first['path']}"])
     render = check_render(render_path, probe_fn=probe_fn)
     problems.extend(render.problems)
+
+    final_review = _dict(_read_checkpoint_artifacts(project_dir, "compose").get("final_review"))
+    if final_review.get("status") != "pass":
+        problems.append(f"final_review status is {final_review.get('status')!r}, needs 'pass'")
 
     match = _dict(_dict(assets.get("metadata")).get("product_match"))
     if not match:

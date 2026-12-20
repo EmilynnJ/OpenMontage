@@ -57,18 +57,22 @@ STATE_DIR_ENV = "FRAMEFORGE_STATE_DIR"
 def director_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Environment for the director process.
 
-    ``FRAMEFORGE_PROVIDER_KEYS`` (comma-separated names) switches to strict
-    mode: only those secret-looking variables, plus the director's own sign-in,
-    are passed. Without it every provider key in the environment is passed
-    except the runner-only ones.
+    Secret-looking variables (names with KEY, TOKEN, SECRET, PASSWORD,
+    CREDENTIAL or PRIVATE) are passed **only** when listed in
+    ``FRAMEFORGE_PROVIDER_KEYS`` (comma-separated), plus the director's own
+    sign-in. Everything else that is not a runner secret is passed as is.
+    ``FRAMEFORGE_PROVIDER_KEYS=*`` passes every provider key (the old,
+    looser behaviour) for local use.
     """
     base = dict(os.environ if base is None else base)
-    allow = {k.strip() for k in base.get("FRAMEFORGE_PROVIDER_KEYS", "").split(",") if k.strip()}
+    raw = base.get("FRAMEFORGE_PROVIDER_KEYS", "")
+    pass_all = raw.strip() == "*"
+    allow = {k.strip() for k in raw.split(",") if k.strip()}
     env = {}
     for name, value in base.items():
-        if name in RUNNER_ONLY_ENV or name == STATE_DIR_ENV:
+        if name in RUNNER_ONLY_ENV or name in (STATE_DIR_ENV, "FRAMEFORGE_SESSION_ID", "FRAMEFORGE_SYSTEM_PROMPT"):
             continue
-        if allow and SECRET_NAME.search(name) and name not in allow and name not in DIRECTOR_AUTH_ENV:
+        if SECRET_NAME.search(name) and not pass_all and name not in allow and name not in DIRECTOR_AUTH_ENV:
             continue
         env[name] = value
     return env
@@ -76,7 +80,9 @@ def director_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
 
 def secret_values(base: Mapping[str, str] | None = None) -> list[str]:
     base = dict(os.environ if base is None else base)
-    values = {v for k, v in base.items() if (SECRET_NAME.search(k) or k in RUNNER_ONLY_ENV) and v and len(v) >= 8}
+    # Every non-trivial value of a secret-looking variable. Values under 4
+    # characters (flags like "1" or "on") would blank out ordinary text.
+    values = {v for k, v in base.items() if (SECRET_NAME.search(k) or k in RUNNER_ONLY_ENV) and v and len(v) >= 4}
     return sorted(values, key=len, reverse=True)
 
 
@@ -86,6 +92,17 @@ def redact(text: str, secrets: list[str] | None = None) -> str:
     for value in secrets if secrets is not None else secret_values():
         text = text.replace(value, "[redacted]")
     return SIGNED_URL_PARAM.sub(r"\1[redacted]", text)
+
+
+def redact_obj(value: Any, secrets: list[str] | None = None) -> Any:
+    """Redact every string inside parsed JSON (before it is serialised, so escaping cannot hide a secret)."""
+    if isinstance(value, str):
+        return redact(value, secrets)
+    if isinstance(value, dict):
+        return {redact(str(k), secrets): redact_obj(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_obj(v, secrets) for v in value]
+    return value
 
 
 @dataclass
@@ -99,6 +116,7 @@ class TurnResult:
     stderr: str = ""
     stopped: bool = False
     cost_valid: bool = True
+    timed_out: bool = False
 
 
 def state_deny_rules(state_dir: Optional[Path]) -> list[str]:
@@ -190,6 +208,7 @@ def run_turn(
         start_new_session=True,
     )
     stopped = False
+    timed_out = False
     step = 2.0
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     stdout = stderr = ""
@@ -199,6 +218,7 @@ def run_turn(
             remaining = deadline - time.monotonic()
             if should_stop() or remaining <= 0:
                 stopped = should_stop()
+                timed_out = not stopped
                 os.killpg(proc.pid, signal.SIGTERM)
                 try:
                     stdout, stderr = proc.communicate(timeout=20)
@@ -227,10 +247,11 @@ def run_turn(
         result_text=result_text,
         cost_usd=cost,
         exit_code=proc.returncode if proc.returncode is not None else -1,
-        raw=json.loads(redact(json.dumps(data, default=str), secrets)) if data else {},
+        raw=redact_obj(json.loads(json.dumps(data, default=str)), secrets) if data else {},
         stderr=redact(stderr or "", secrets)[-4000:],
         stopped=stopped,
         cost_valid=cost_valid,
+        timed_out=timed_out,
     )
 
 

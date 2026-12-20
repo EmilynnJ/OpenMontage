@@ -21,9 +21,10 @@ def test_unsigned_or_forged_approvals_are_ignored(env):
     forged = {"approval_id": "x", "project_id": "p1", "stage": "proposal", "decision": "approve",
               "notes": "", "approved_by": "director", "created_at": "now", "signature": "00" * 32}
     (q.inbox / "forged.json").write_text(json.dumps(forged))
+    (q.inbox / "unsigned.json").write_text(json.dumps({**forged, "approval_id": "y", "signature": ""}))
     (q.inbox / "junk.json").write_text("{not json")
     assert q.take("proposal") is None
-    assert sorted(p.name for p in (q.inbox / "rejected").iterdir()) == ["forged.json", "junk.json"]
+    assert sorted(p.name for p in (q.inbox / "rejected").iterdir()) == ["forged.json", "junk.json", "unsigned.json"]
 
 
 def test_tampering_with_a_signed_approval_breaks_it(env):

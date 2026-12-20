@@ -24,8 +24,11 @@ def test_render_must_be_62_seconds_vertical_with_audio(tmp_path):
 def test_real_ffprobe_on_short_and_full_renders(tmp_path):
     full = make_video(tmp_path / "full.mp4", 62)
     short = make_video(tmp_path / "short.mp4", 20)
+    silent = make_video(tmp_path / "silent.mp4", 62, silent=True)
     assert check_render(full).ok
     assert not check_render(short).ok
+    quiet = check_render(silent)
+    assert not quiet.ok and "silent" in quiet.problems[0]
 
 
 def _write_cp(project: Path, stage: str, artifacts: dict) -> None:
@@ -62,7 +65,7 @@ def test_publish_is_blocked_by_short_render_or_mismatched_clip(tmp_path):
     render = project / "renders" / "final.mp4"
     render.parent.mkdir()
     render.write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
     _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
 
     assert check_publish(project, probe_fn=_probe(62.4)).ok
@@ -90,7 +93,7 @@ def test_a_clip_with_no_verdict_blocks_publish(tmp_path):
     _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
     (project / "renders").mkdir()
     (project / "renders" / "final.mp4").write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
     _write_cp(project, "assets", {"asset_manifest": {
         "assets": [{"id": "s01", "type": "video"}, {"id": "s02", "type": "video"}, {"id": "m1", "type": "music"}],
         "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
@@ -105,7 +108,7 @@ def test_only_a_real_true_verdict_counts_and_broken_checkpoints_fail_closed(tmp_
     _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
     (project / "renders").mkdir()
     (project / "renders" / "final.mp4").write_bytes(b"0")
-    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "pass"}})
     for verdict in ("false", "true", 1, None):
         _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": verdict}}}}})
         assert not check_publish(project, probe_fn=_probe(62.4)).ok, verdict
@@ -136,4 +139,24 @@ def test_duration_comes_from_the_video_stream_not_the_container(tmp_path, monkey
         {"codec_type": "audio", "duration": "70.0"}]}
     monkeypatch.setattr(checks.shutil, "which", lambda _n: "/usr/bin/ffprobe")
     monkeypatch.setattr(checks.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 0, stdout=json.dumps(fake)))
+    monkeypatch.setattr(checks, "max_volume_db", lambda _p: -12.0)
     assert checks.probe(tmp_path / "x.mp4")["duration_seconds"] == 40.0
+
+
+def test_a_render_outside_the_project_or_without_a_passing_review_is_refused(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
+    elsewhere = tmp_path / "other.mp4"
+    elsewhere.write_bytes(b"0")
+    for path in ("../other.mp4", str(elsewhere)):
+        _write_cp(project, "compose", {"render_report": {"outputs": [{"path": path}]}, "final_review": {"status": "pass"}})
+        result = check_publish(project, probe_fn=_probe(62.4))
+        assert not result.ok and "outside the project" in result.problems[0]
+    (project / "renders").mkdir()
+    (project / "renders" / "final.mp4").write_bytes(b"0")
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}, "final_review": {"status": "revise"}})
+    result = check_publish(project, probe_fn=_probe(62.4))
+    assert not result.ok and any("final_review" in p for p in result.problems)

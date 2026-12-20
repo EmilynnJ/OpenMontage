@@ -48,8 +48,12 @@ def test_bad_requests_are_refused(service):
         service.get_status("nope")
 
 
-def test_only_review_sheets_and_renders_can_be_downloaded(service):
+def test_only_review_sheets_and_renders_can_be_downloaded(service, env):
     service.create_project(_body())
+    sheet = env["projects"] / "ad-web" / "artifacts" / "asset_review" / "s01.png"
+    sheet.parent.mkdir(parents=True, exist_ok=True)
+    sheet.write_bytes(b"png")
+    assert service.file_path("ad-web", "artifacts/asset_review/s01.png") == sheet.resolve()
     for rel in ["product_sheet.md", "../../state/ad-web/state.json", "renders/../product_sheet.md"]:
         with pytest.raises(ServiceError):
             service.file_path("ad-web", rel)
@@ -90,3 +94,33 @@ def test_request_is_importable_at_module_scope_for_fastapi():
     import frameforge.worker_api as api
 
     assert "Request" in vars(api)
+
+
+def test_malformed_requests_are_400s_not_crashes(service):
+    for body in (["not", "an", "object"], _body(title=None), _body(photos=["x"]), _body(photos=[{"name": 3, "base64": ""}])):
+        with pytest.raises(ServiceError) as err:
+            service.create_project(body)
+        assert err.value.status == 400
+    twice = [{"name": "vial.jpg", "base64": _photo_b64()}, {"name": "VIAL.jpg", "base64": _photo_b64()}]
+    with pytest.raises(ServiceError, match="named"):
+        service.create_project(_body(photos=twice))
+    with pytest.raises(ServiceError, match="pipeline"):
+        service.create_project(_body(pipeline="cinematic"))
+    with pytest.raises(ServiceError, match="larger"):
+        service.create_project(_body(photos=[{"name": "big.jpg", "base64": "A" * (16 * 1024 * 1024 * 4 // 3)}]))
+
+
+def test_a_damaged_photo_is_refused_before_the_project_exists(service, env):
+    good = base64.b64decode(_photo_b64())
+    damaged = base64.b64encode(good[: len(good) // 2]).decode()
+    with pytest.raises(ServiceError, match="readable"):
+        service.create_project(_body(photos=[{"name": "half.jpg", "base64": damaged}]))
+    assert not (env["projects"] / "ad-web").exists()
+
+
+def test_a_short_token_is_refused_even_when_passed_in(service):
+    pytest.importorskip("fastapi")
+    from frameforge.worker_api import create_app
+
+    with pytest.raises(RuntimeError, match="at least"):
+        create_app(service, "short")

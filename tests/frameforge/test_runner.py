@@ -48,7 +48,9 @@ def test_full_run_from_one_command_with_outside_approvals(env, inputs, monkeypat
 
     # the asset gate: the director has recorded a verdict for every clip
     assets = json.loads((r.project_dir / "checkpoint_assets.json").read_text())
-    assets["artifacts"] = {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": True}}}}}
+    assets["artifacts"] = {"asset_manifest": {
+        "assets": [{"id": "s01", "type": "video", "path": "assets/video/s01.mp4"}],
+        "metadata": {"product_match": {"s01": {"matches_photo": True}}}}}
     (r.project_dir / "checkpoint_assets.json").write_text(json.dumps(assets))
     assert json.loads((r.root / "pending.json").read_text())["stage"] == "assets"
     r.submit_approval("assets", "approve", "clips match")
@@ -110,7 +112,8 @@ def test_a_forged_approval_file_does_not_unlock_a_gate(env, inputs, monkeypatch)
 
 def test_budget_cap_stops_the_run_and_cannot_be_raised(env, inputs, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "spend")
-    r = _start(env, inputs, monkeypatch)
+    monkeypatch.setenv("FAKE_CAP", "1.5")
+    r = _start(env, inputs, monkeypatch, budget=1.5)
     assert r.run()["status"] == "budget_reached"
 
     r2 = _start(env, inputs, monkeypatch, project_id="ad-02", budget=1.0)
@@ -296,3 +299,23 @@ def test_the_state_folder_is_kept_from_the_director(tmp_path, monkeypatch):
     cmd = director.build_command("rules", None, tmp_path)
     deny = cmd[cmd.index("--disallowedTools") + 1:]
     assert f"Read(/{tmp_path.resolve()}/**)" in deny and f"Edit(/{tmp_path.resolve()}/**)" in deny
+
+
+def test_a_stop_pressed_while_a_run_is_starting_is_kept(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    asked = time.time() - 1  # the web app asked for this run a moment ago
+    r.request_stop()  # Stop lands before the run takes its lock
+    assert r.run(requested_at=asked)["status"] == "stopped"
+    assert _calls(r) == []
+    # an old Stop from before a later request is cleared
+    assert r.run(requested_at=time.time() + 1)["status"] == "awaiting_approval"
+
+
+def test_two_starts_for_one_project_cannot_both_win(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    with pytest.raises(RuntimeError, match="already exists"):
+        _start(env, inputs, monkeypatch)
+    with r.lock():  # a start already holds the project
+        with pytest.raises(RuntimeError, match="already running"):
+            r.start(title="x", brief="", product_sheet=inputs["sheet"], on_screen_text=inputs["text"],
+                    photos=inputs["photos"], budget_usd=1.0)

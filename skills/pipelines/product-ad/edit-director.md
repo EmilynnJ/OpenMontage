@@ -43,8 +43,13 @@ of at least 62 seconds and time the owner's words for word-level captions.
      beat ends.
    - Set `pageBreakAfter: true` on the last word of each line, so one line
      never shares a caption page with the next.
-   - Record each scene's `caption_safe_zone` in `metadata.caption_zones`; the
-     compose stage checks frames against it so captions never cover a label.
+   - `CinematicRenderer` always draws captions in the bottom band; it has no
+     placement setting. Record each scene's `caption_safe_zone` from the scene
+     plan in `metadata.caption_zones`. For any scene whose zone is not
+     `bottom` (the label sits low in the frame), do not cover it: move that
+     line's words to a neighbouring scene whose zone is `bottom` within the
+     same beat, or, if none fits, tell the owner at the next gate. Compose
+     checks the sampled frames for a covered label.
    - Re-read `on_screen_text.md` and confirm that joining the words of each
      line with single spaces gives back that line exactly. Record
      `metadata.captions_verbatim: true` only if every line matches.

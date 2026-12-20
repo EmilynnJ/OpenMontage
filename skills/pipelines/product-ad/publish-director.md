@@ -15,7 +15,10 @@ final approval. You do not post anything to TikTok yourself.
 
 ## Process
 
-1. **Publish block.** Run:
+1. **Self-review first.** Read the compose stage's `final_review`. If it is
+   missing, or its `status` is not `"pass"`, do not package: write the stage
+   `failed` with "final_review did not pass" and the review's findings.
+2. **Publish block.** Run:
 
    ```bash
    python -m frameforge.checks publish projects/<project_id>
@@ -27,12 +30,12 @@ final approval. You do not post anything to TikTok yourself.
    `product_match` verdict or a verdict that is not `true`, or if the captions
    are not the owner's lines. **If it fails, do not write a publish_log.** Write the stage
    `failed` with the check output and tell the owner what is short.
-2. If it passes, prepare the export package in `renders/`:
+3. If it passes, prepare the export package in `renders/`:
    `final.mp4`, a cover frame (`cover.jpg`, from a frame where the product is
    sharp), and `post.txt` holding the post caption. The post caption is the
    owner's words: use `on_screen_text.md`'s first line unless the owner wrote
    a separate caption in the brief. Never invent hashtags or claims.
-3. Write `publish_log` (`version: "1.0"`) with one entry for the tiktok
+4. Write `publish_log` (`version: "1.0"`) with one entry for the tiktok
    export: `platform: "tiktok"`, `status: "pending_review"` (the schema's
    status for "ready, waiting for the owner"), `timestamp`, `export_path`, and
    the check result in the log's `metadata`.

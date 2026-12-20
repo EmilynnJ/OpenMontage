@@ -22,6 +22,16 @@ def test_each_clip_is_shown_beside_its_source_photo(tmp_path):
     with Image.open(project / entry["sheet"]) as sheet:
         assert sheet.height == 640 + 32
         assert sheet.width > 4 * 300  # four panels side by side
+        sheet = sheet.convert("RGB")
+        # panel 1 is the photo (dark gray), panels 2-4 are clip frames (mid gray)
+        photo_px = sheet.getpixel((16 + 20, 16 + 320))
+        assert all(abs(c - 60) < 12 for c in photo_px)
+        panel_w = (640 * 1080) // 1920
+        for i in (1, 2, 3):
+            px = sheet.getpixel((16 + i * (panel_w + 16) + panel_w // 2, 16 + 320))
+            assert all(abs(c - 128) < 20 for c in px), (i, px)
+    assert len(entry["clip_sha256"]) == 64 and len(entry["source_photo_sha256"]) == 64
+    assert entry["clip"] == "assets/video/s01.mp4" and not entry["source_photo"].startswith("/")
     assert json.loads((project / "artifacts/asset_review/index.json").read_text())["sheets"][0]["asset_id"] == "s01"
 
 
