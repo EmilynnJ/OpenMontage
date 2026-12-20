@@ -53,7 +53,10 @@ from frameforge.director import redact, run_turn
 from frameforge.product_photos import PHOTO_EXTENSIONS, prepare_project
 from lib.paths import REPO_ROOT
 
-TERMINAL = {"finished", "stopped", "gate_violation", "budget_reached", "budget_tampered", "stalled", "failed"}
+TERMINAL = {
+    "finished", "stopped", "gate_violation", "budget_reached", "budget_tampered",
+    "budget_unreadable", "stalled", "failed",
+}
 MAX_IDLE_TURNS = 2
 
 SYSTEM_RULES = """\
@@ -251,14 +254,18 @@ class Runner:
         log_path = self.project_dir / "cost_log.json"
         if not log_path.exists():
             return None
+        # Fail closed: a cost log that exists but cannot be read means spend is
+        # unknown, so no further director turn may start.
         try:
             with open(log_path, encoding="utf-8") as f:
                 log = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return None
-        if float(log.get("budget_total_usd", 0) or 0) > cap + 1e-6:
+            total = float(log.get("budget_total_usd", 0) or 0)
+            spent = float(log.get("budget_spent_usd", 0) or 0)
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
+            return "budget_unreadable"
+        if total > cap + 1e-6:
             return "budget_tampered"
-        if float(log.get("budget_spent_usd", 0) or 0) >= cap - 1e-6:
+        if spent >= cap - 1e-6:
             return "budget_reached"
         return None
 
@@ -401,9 +408,12 @@ class Runner:
         state = self.load_state()
         if not state:
             raise RuntimeError(f"project {self.project_id} has not been started")
-        with contextlib.suppress(FileNotFoundError):
-            self.stop_path.unlink()
         with self.lock():
+            # Clear an old Stop only once this process owns the run, so a second
+            # resume that loses the lock can never erase a Stop meant for the live run.
+            with contextlib.suppress(FileNotFoundError):
+                self.stop_path.unlink()
+            state = self.load_state()
             state["status"] = "running"
             state.pop("detail", None)
             self.save_state(state)

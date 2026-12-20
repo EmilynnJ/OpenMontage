@@ -174,6 +174,7 @@ def run_turn(
         try:
             stdout, stderr = proc.communicate(prompt, timeout=step)
         except subprocess.TimeoutExpired:
+            waited = step
             while True:
                 if should_stop() or waited >= timeout_seconds:
                     stopped = should_stop()

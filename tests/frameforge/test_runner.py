@@ -150,3 +150,19 @@ def test_only_one_run_per_project_at_a_time(env, inputs, monkeypatch):
     with r.lock():
         with pytest.raises(RuntimeError, match="already running"):
             r.run()
+
+
+def test_an_unreadable_cost_log_stops_the_run(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    (r.project_dir / "cost_log.json").write_text("{truncated")
+    assert r.run()["status"] == "budget_unreadable"
+    assert _calls(r) == []
+
+
+def test_a_second_resume_cannot_erase_a_stop_for_the_live_run(env, inputs, monkeypatch):
+    r = _start(env, inputs, monkeypatch)
+    with r.lock():  # the live run holds the lock
+        r.request_stop()
+        with pytest.raises(RuntimeError, match="already running"):
+            Runner("ad-01", state_dir=env["state"], projects_dir=env["projects"]).run()
+        assert r.stop_requested()

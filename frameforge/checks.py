@@ -121,6 +121,7 @@ def check_captions(project_dir: Path) -> CheckResult:
     allowed = set(lines)
     problems = [f"caption line not in on_screen_text.md: {text!r}" for text in shown if text not in allowed]
     missing = [line for line in lines if line not in shown]
+    problems += [f"typed line never shown as a caption: {line!r}" for line in missing]
     info = {"caption_lines": shown, "unused_typed_lines": missing}
     return CheckResult(not problems, problems, info)
 
@@ -146,6 +147,10 @@ def check_publish(project_dir: Path, *, probe_fn=probe) -> CheckResult:
     bad = sorted(k for k, v in match.items() if not (isinstance(v, dict) and v.get("matches_photo")))
     if bad:
         problems.append("clips that do not match their photo: " + ", ".join(bad))
+    clip_ids = sorted(a["id"] for a in assets.get("assets") or [] if a.get("type") == "video" and a.get("id"))
+    unchecked = [c for c in clip_ids if c not in match]
+    if unchecked:
+        problems.append("clips with no product-match verdict: " + ", ".join(unchecked))
 
     captions = check_captions(project_dir)
     problems.extend(captions.problems)

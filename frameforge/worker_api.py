@@ -36,6 +36,8 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
+from PIL import Image, UnidentifiedImageError
+
 from frameforge import PIPELINE
 from frameforge.product_photos import PHOTO_EXTENSIONS
 from frameforge.runner import Runner
@@ -107,6 +109,12 @@ class WorkerService:
                 if not data or len(data) > MAX_PHOTO_BYTES:
                     raise ServiceError(400, f"photo {name} is empty or larger than 15 MB")
                 (photo_dir / name).write_bytes(data)
+                # Reject unreadable images before the project is created.
+                try:
+                    with Image.open(photo_dir / name) as img:
+                        img.verify()
+                except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+                    raise ServiceError(400, f"photo {name} is not a readable image") from None
             sheet = tmp_path / "product_sheet.md"
             sheet.write_text(str(body["product_sheet"]), encoding="utf-8")
             text = tmp_path / "on_screen_text.md"

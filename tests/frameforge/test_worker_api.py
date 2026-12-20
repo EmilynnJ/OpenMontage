@@ -76,3 +76,10 @@ def test_http_app_requires_the_token(service):
     created = client.post("/projects", json=_body(), headers={"Authorization": f"Bearer {token}"})
     assert created.status_code == 200
     assert created.json()["pending"]["stage"] == "proposal"
+
+
+def test_an_unreadable_photo_is_refused_before_the_project_exists(service, env):
+    bad = base64.b64encode(b"not really a jpeg").decode()
+    with pytest.raises(ServiceError, match="not a readable image"):
+        service.create_project(_body(photos=[{"name": "vial.jpg", "base64": bad}]))
+    assert not (env["projects"] / "ad-web").exists()

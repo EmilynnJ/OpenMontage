@@ -72,3 +72,27 @@ def test_publish_is_blocked_by_short_render_or_mismatched_clip(tmp_path):
     _write_cp(project, "assets", {"asset_manifest": {"metadata": {"product_match": {"s01": {"matches_photo": False}}}}})
     bad = check_publish(project, probe_fn=_probe(62.4))
     assert not bad.ok and any("s01" in p for p in bad.problems)
+
+
+def test_a_typed_line_left_out_of_the_captions_fails(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\nSealed with intention\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    result = check_captions(project)
+    assert not result.ok and "Sealed with intention" in result.problems[0]
+
+
+def test_a_clip_with_no_verdict_blocks_publish(tmp_path):
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "on_screen_text.md").write_text("Hand poured in Ohio\n")
+    _write_cp(project, "edit", {"edit_decisions": {"metadata": {"captions": {"words": _words("Hand poured in Ohio")}}}})
+    (project / "renders").mkdir()
+    (project / "renders" / "final.mp4").write_bytes(b"0")
+    _write_cp(project, "compose", {"render_report": {"outputs": [{"path": "renders/final.mp4"}]}})
+    _write_cp(project, "assets", {"asset_manifest": {
+        "assets": [{"id": "s01", "type": "video"}, {"id": "s02", "type": "video"}, {"id": "m1", "type": "music"}],
+        "metadata": {"product_match": {"s01": {"matches_photo": True}}}}})
+    result = check_publish(project, probe_fn=_probe(62.4))
+    assert not result.ok and any("no product-match verdict: s02" in p for p in result.problems)
